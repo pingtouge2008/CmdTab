@@ -2,32 +2,51 @@ package switcher
 
 import (
 	"image"
+	"image/png"
+	"os"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
 
+	"cmdtab/internal/config"
+	"cmdtab/internal/hotkey"
 	"cmdtab/internal/windows"
 )
 
+type panelLog struct {
+	clicked, hovered, acted uint64
+	act                     rune
+}
+
+func testPanel(l *panelLog) *Panel {
+	return newPanel(
+		func(k uint64) { l.clicked = k },
+		func(k uint64) { l.hovered = k },
+		func(k uint64, a rune) { l.acted, l.act = k, a },
+	)
+}
+
+var testWindows = []windows.Window{
+	{ID: 1, PID: 10, AppName: "终端", Title: "zsh", OnCurrentSpace: true},
+	{ID: 2, PID: 20, AppName: "访达", Minimized: true},
+	{PID: 30, AppName: "音乐", Windowless: true},
+}
+
+func fillPanel(p *Panel, style config.Style, hover bool, n int) {
+	icon := image.NewRGBA(image.Rect(0, 0, 8, 8))
+	w, ar := pictureSize(style, 160)
+	lk := look{Style: style, Titles: config.TitlesWindow, Truncation: config.TruncateEnd, MouseHover: hover, Hints: actionHints(hotkey.FlagCommand)}
+	p.fill(testWindows[:n], testWindows[1].Key(), computeLayout(n, w, ar, windows.Rect{W: 1200, H: 800}, false), lk,
+		map[int32]*image.RGBA{10: icon, 30: icon}, map[uint32]*image.RGBA{2: icon}, "")
+}
+
 func TestPanelViewShowsCardsAndClicks(t *testing.T) {
-	var clicked uint32
-	p := &Panel{
-		cards:    ui.NewSignalFunc[[]*card](nil, func(a, b []*card) bool { return false }),
-		lay:      ui.NewSignal(computeLayout(2, 160, windows.Rect{W: 1200, H: 800}, false)),
-		selected: ui.NewSignal(uint32(2)),
-		query:    ui.NewSignal(""),
-		onClick:  func(id uint32) { clicked = id },
-		thumbs:   map[uint32]cached{},
-		icons:    map[int32]cached{},
-	}
-	tt := ui.NewTester(p.view, 800, 300)
-	icon := ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 8, 8)))
-	p.cards.Set([]*card{
-		{win: windows.Window{ID: 1, AppName: "终端", Title: "zsh", OnCurrentSpace: true}, icon: icon, thumb: ui.NewSignal[*ui.Bitmap](nil)},
-		{win: windows.Window{ID: 2, AppName: "访达", Minimized: true}, thumb: ui.NewSignal(icon)},
-	})
+	var l panelLog
+	p := testPanel(&l)
+	tt := ui.NewTester(p.view, 900, 320)
+	fillPanel(p, config.StyleThumbnails, false, 3)
 	tt.Advance(1)
-	for _, want := range []string{"zsh", "访达", "最小化"} {
+	for _, want := range []string{"zsh", "访达", "最小化", "音乐", "无窗口", "⌃W 关闭"} {
 		if !tt.HasText(want) {
 			t.Errorf("missing %q in %q", want, tt.Texts())
 		}
@@ -35,8 +54,11 @@ func TestPanelViewShowsCardsAndClicks(t *testing.T) {
 	if err := tt.Click("zsh"); err != nil {
 		t.Fatal(err)
 	}
-	if clicked != 1 {
-		t.Errorf("clicked = %d, want 1", clicked)
+	if l.clicked != 1 {
+		t.Errorf("clicked = %d, want 1", l.clicked)
+	}
+	if l.hovered != 0 {
+		t.Error("hover selects with MouseHover off")
 	}
 	p.query.Set("zzz")
 	p.cards.Set(nil)
@@ -47,4 +69,68 @@ func TestPanelViewShowsCardsAndClicks(t *testing.T) {
 	if u := tt.Untracked(); len(u) > 0 {
 		t.Errorf("signals read outside bindings at %v", u)
 	}
+}
+
+func TestPanelHoverButtons(t *testing.T) {
+	var l panelLog
+	p := testPanel(&l)
+	tt := ui.NewTester(p.view, 900, 320)
+	fillPanel(p, config.StyleThumbnails, true, 3)
+	tt.Advance(1)
+	if _, ok := tt.AccessNamed("关闭窗口"); ok {
+		t.Error("action buttons show before hovering")
+	}
+	if err := tt.Hover("zsh"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(1)
+	if l.hovered != 1 {
+		t.Errorf("hovered = %d, want 1", l.hovered)
+	}
+	if err := tt.Click("关闭窗口"); err != nil {
+		t.Fatalf("%v; texts %q", err, tt.Texts())
+	}
+	if l.acted != 1 || l.act != hotkey.ActClose {
+		t.Errorf("acted %d %q, want 1 'w'", l.acted, l.act)
+	}
+	if l.clicked != 0 {
+		t.Error("the button's click reached the card")
+	}
+	if os.Getenv("CMDTAB_SHOT") != "" {
+		savePNG(t, "/tmp/cmdtab-panel-hover.png", tt.Image())
+	}
+}
+
+func TestPanelStyles(t *testing.T) {
+	for _, style := range []config.Style{config.StyleAppIcons, config.StyleTitles} {
+		var l panelLog
+		p := testPanel(&l)
+		tt := ui.NewTester(p.view, 900, 320)
+		fillPanel(p, style, false, 3)
+		tt.Advance(1)
+		if !tt.HasText("zsh") || !tt.HasText("访达") {
+			t.Errorf("%s: texts %q", style, tt.Texts())
+		}
+		if err := tt.Click("访达"); err != nil {
+			t.Fatal(err)
+		}
+		if l.clicked != 2 {
+			t.Errorf("%s: clicked = %d", style, l.clicked)
+		}
+		if u := tt.Untracked(); len(u) > 0 {
+			t.Errorf("%s: signals read outside bindings at %v", style, u)
+		}
+		if os.Getenv("CMDTAB_SHOT") != "" {
+			savePNG(t, "/tmp/cmdtab-panel-"+string(style)+".png", tt.Image())
+		}
+	}
+}
+
+func savePNG(t *testing.T, path string, img image.Image) {
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	png.Encode(f, img)
 }

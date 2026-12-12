@@ -43,7 +43,7 @@ func Start() *App {
 		log.Print("settings: ", err)
 	}
 	hotkey.RefreshKeymap() // on the main thread, as WhenReady runs
-	a.machine = hotkey.NewMachine(hotkey.Config{CmdTab: a.settings.CmdTabEnabled, OptTab: a.settings.OptTabEnabled}, hotkey.Translate)
+	a.machine = hotkey.NewMachine(switcher.Bindings(a.settings), hotkey.Translate)
 	a.ctrl = switcher.New(a.machine, a.settings)
 	a.setUpTray()
 	go a.startTap()

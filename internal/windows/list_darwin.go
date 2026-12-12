@@ -4,7 +4,10 @@ package windows
 
 import (
 	"os"
+	"slices"
 	"sync"
+
+	"cmdtab/internal/config"
 
 	"cmdtab/internal/darwin"
 )
@@ -89,6 +92,7 @@ func Enumerate() []Window {
 			Title:          w.Name,
 			Bounds:         Rect{w.Bounds.X, w.Bounds.Y, w.Bounds.W, w.Bounds.H},
 			Minimized:      inAX && axw.Minimized,
+			FullScreen:     inAX && axw.FullScreen,
 			OnCurrentSpace: onscreen[w.ID],
 			AppHidden:      app.Hidden,
 			Order:          i,
@@ -125,22 +129,80 @@ func Enumerate() []Window {
 	return out
 }
 
-// List returns the windows o selects, ordered for switching, and every
-// window there is.
-func List(o Options, mru *MRU) (selected, all []Window) {
+// List returns the windows o selects, and the windowless apps when
+// windowless is set, sorted by order; and every window there is.
+func List(o Options, order config.Order, windowless bool, mru *MRU) (selected, all []Window) {
 	all = Enumerate()
 	alive := make(map[uint32]bool, len(all))
+	cands := all
+	if windowless {
+		var apps []App
+		for _, a := range darwin.RunningApps() {
+			if a.PID != selfPID {
+				apps = append(apps, App{PID: a.PID, Name: a.Name, BundleID: a.BundleID, Hidden: a.Hidden})
+			}
+		}
+		cands = AddWindowless(slices.Clone(all), all, apps)
+	}
 	var out []Window
-	for _, w := range all {
+	for _, w := range cands {
 		alive[w.ID] = true
 		if o.Keep(w) {
 			out = append(out, w)
 		}
 	}
 	mru.Retain(alive)
-	Sort(out, mru.Ranker())
+	Sort(out, order, mru.Ranker())
 	return out, all
 }
+
+// FrontmostApp describes the active app.
+func FrontmostApp() darwin.AppInfo { return darwin.App(darwin.FrontmostPID()) }
+
+// FrontmostFullScreen reports whether the active app's focused window is
+// full screen.
+func FrontmostFullScreen(pid int32) bool {
+	id := darwin.FocusedWindowID(pid)
+	if id == 0 {
+		return false
+	}
+	for _, w := range darwin.AppWindows(pid) {
+		if w.ID == id {
+			return w.FullScreen
+		}
+	}
+	return false
+}
+
+// Close closes w. Windowless entries do nothing.
+func Close(w Window) {
+	if !w.Windowless {
+		darwin.CloseWindow(w.PID, w.ID)
+	}
+}
+
+// ToggleMinimized minimizes or restores w.
+func ToggleMinimized(w Window) {
+	if !w.Windowless {
+		darwin.ToggleMinimized(w.PID, w.ID)
+	}
+}
+
+// ToggleFullScreen makes w full screen or takes it out.
+func ToggleFullScreen(w Window) {
+	if !w.Windowless {
+		darwin.ToggleFullScreen(w.PID, w.ID)
+	}
+}
+
+// Quit asks w's app to quit.
+func Quit(w Window) { darwin.QuitApp(w.PID) }
+
+// ToggleHidden hides or shows w's app.
+func ToggleHidden(w Window) { darwin.ToggleHidden(w.PID) }
+
+// WarpCursor moves the mouse pointer to x, y.
+func WarpCursor(x, y float64) { darwin.WarpCursor(darwin.CGPoint{X: x, Y: y}) }
 
 // FrontmostPID returns the process ID of the active app.
 func FrontmostPID() int32 { return darwin.FrontmostPID() }
@@ -157,6 +219,10 @@ func FocusedWindow() uint32 {
 // Focus brings w to the front: unhides its app, switches to its Space,
 // un-minimizes it, makes it key and raises it.
 func Focus(w Window) {
+	if w.Windowless {
+		darwin.ActivateApp(w.PID)
+		return
+	}
 	if w.AppHidden {
 		darwin.UnhideApp(w.PID)
 	}
@@ -168,4 +234,17 @@ func Focus(w Window) {
 	if !ok {
 		darwin.ActivateApp(w.PID)
 	}
+}
+
+// Bounds returns where window id is on the screen, if it is on screen.
+func Bounds(id uint32) (Rect, bool) {
+	if id == 0 {
+		return Rect{}, false
+	}
+	for _, w := range darwin.WindowList(darwin.WindowListOptionOnScreenOnly | darwin.WindowListExcludeDesktopElements) {
+		if w.ID == id {
+			return Rect{w.Bounds.X, w.Bounds.Y, w.Bounds.W, w.Bounds.H}, true
+		}
+	}
+	return Rect{}, false
 }

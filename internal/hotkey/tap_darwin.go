@@ -35,7 +35,8 @@ func Start(m *Machine) (*Tap, error) {
 	go func() {
 		runtime.LockOSThread() // the run loop and the callback live on this thread
 		cb := purego.NewCallback(t.callback)
-		mask := uint64(1<<darwin.EventKeyDown | 1<<darwin.EventKeyUp | 1<<darwin.EventFlagsChanged)
+		mask := uint64(1<<darwin.EventKeyDown | 1<<darwin.EventKeyUp | 1<<darwin.EventFlagsChanged |
+			1<<LeftMouseDown | 1<<RightMouseDown)
 		t.port = darwin.NewEventTap(mask, cb)
 		if t.port == 0 {
 			errc <- ErrNoPermission
@@ -59,6 +60,13 @@ func (t *Tap) callback(proxy uintptr, typ uint32, event uintptr, info uintptr) u
 		darwin.CGEventTapEnable(t.port, true)
 		return event
 	}
+	if typ == LeftMouseDown || typ == RightMouseDown {
+		p := darwin.CGEventGetLocation(event)
+		if ev, ok := t.Machine.HandleMouse(p.X, p.Y); ok {
+			t.send(ev)
+		}
+		return event
+	}
 	key := 0
 	if typ == darwin.EventKeyDown || typ == darwin.EventKeyUp {
 		key = darwin.EventKeycode(event)
@@ -69,13 +77,17 @@ func (t *Tap) callback(proxy uintptr, typ uint32, event uintptr, info uintptr) u
 		log.Printf("tap: type=%d key=%d flags=%#x swallow=%v cmd=%v/%v", typ, key, flags, swallow, ok, ev.Kind)
 	}
 	if ok {
-		select {
-		case t.Events <- ev:
-		default: // the switcher is stuck; drop rather than stall the keyboard
-		}
+		t.send(ev)
 	}
 	if swallow {
 		return 0
 	}
 	return event
+}
+
+func (t *Tap) send(ev Event) {
+	select {
+	case t.Events <- ev:
+	default: // the switcher is stuck; drop rather than stall the keyboard
+	}
 }

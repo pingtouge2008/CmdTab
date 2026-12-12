@@ -7,7 +7,7 @@ import (
 )
 
 func TestLayoutSingleRow(t *testing.T) {
-	l := computeLayout(3, 200, windows.Rect{W: 1920, H: 1080}, false)
+	l := computeLayout(3, 200, thumbAR, windows.Rect{W: 1920, H: 1080}, false)
 	if l.Cols != 3 || l.Rows != 1 || l.ThumbW != 200 {
 		t.Fatalf("layout = %+v", l)
 	}
@@ -19,7 +19,7 @@ func TestLayoutSingleRow(t *testing.T) {
 
 func TestLayoutWrapsAndShrinks(t *testing.T) {
 	area := windows.Rect{W: 1440, H: 900}
-	l := computeLayout(60, 220, area, true)
+	l := computeLayout(60, 220, thumbAR, area, true)
 	if l.Rows < 2 {
 		t.Errorf("60 windows on one row: %+v", l)
 	}
@@ -44,12 +44,12 @@ func TestStep(t *testing.T) {
 
 func TestLayoutHeaderAndEmpty(t *testing.T) {
 	area := windows.Rect{W: 1920, H: 1080}
-	plain := computeLayout(2, 200, area, false)
-	withBar := computeLayout(2, 200, area, true)
+	plain := computeLayout(2, 200, thumbAR, area, false)
+	withBar := computeLayout(2, 200, thumbAR, area, true)
 	if withBar.H != plain.H+headerH {
 		t.Errorf("filter bar adds %d, want %d", withBar.H-plain.H, headerH)
 	}
-	if e := computeLayout(0, 200, area, true); e.W != emptyW || e.H <= headerH {
+	if e := computeLayout(0, 200, thumbAR, area, true); e.W != emptyW || e.H <= headerH {
 		t.Errorf("empty layout = %+v", e)
 	}
 }

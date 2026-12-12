@@ -7,14 +7,18 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"cmdtab/internal/config"
+	"cmdtab/internal/hotkey"
 	"cmdtab/internal/windows"
 )
 
 // card is one window in the panel.
 type card struct {
-	win   windows.Window
-	icon  *ui.Bitmap
-	thumb *ui.Signal[*ui.Bitmap]
+	win     windows.Window
+	key     uint64
+	icon    *ui.Bitmap
+	thumb   *ui.Signal[*ui.Bitmap]
+	hovered *ui.Signal[bool]
 }
 
 // cached keeps a bitmap with the image it was made from, so an unchanged
@@ -30,9 +34,14 @@ type Panel struct {
 	win      *mygo.Window
 	cards    *ui.Signal[[]*card]
 	lay      *ui.Signal[layout]
-	selected *ui.Signal[uint32]
+	look     *ui.Signal[look]
+	selected *ui.Signal[uint64]
 	query    *ui.Signal[string]
-	onClick  func(id uint32)
+
+	// Called on the main thread with the card's window key.
+	onClick  func(key uint64)
+	onHover  func(key uint64)
+	onAction func(key uint64, act rune)
 
 	// Main thread only.
 	thumbs map[uint32]cached
@@ -42,8 +51,10 @@ type Panel struct {
 var (
 	cardBase = s.Of(s.Padding(cardPad), s.Gap(innerGap), s.Radius(10), s.Align(s.Center),
 		s.Hover(s.Background(s.Palette.SurfaceHover.Alpha(0.6))))
+	rowBase      = s.Of(s.Direction(s.Horizontal), s.Padding(cardPad), s.Gap(8), s.Radius(8), s.Align(s.Center), s.Height(titleH+2*cardPad), s.Hover(s.Background(s.Palette.SurfaceHover.Alpha(0.6))))
 	cardSelected = s.Of(s.Background(s.Palette.Accent.Alpha(0.45)), s.Hover(s.Background(s.Palette.Accent.Alpha(0.55))))
 	titleText    = s.Of(s.SingleLine(true), s.FontSize(12), s.Grow(1), s.Shrink(1))
+	centerTitle  = s.Of(s.SingleLine(true), s.FontSize(12), s.Shrink(1), s.TextAlign(s.Center))
 	smallIcon    = s.Of(s.Width(18), s.Height(18), s.NoShrink(true))
 	// The theme's muted gray vanishes on the HUD material: dim the text color instead.
 	badgeText = s.Of(s.FontSize(10), s.TextColor(s.Palette.Text), s.Opacity(0.6), s.NoShrink(true))
@@ -52,22 +63,43 @@ var (
 	filterText = s.Of(s.FontSize(15), s.FontWeight(s.Medium), s.SingleLine(true), s.Grow(1), s.Shrink(1))
 	filterHint = s.Of(s.FontSize(11), s.TextColor(s.Palette.Text), s.Opacity(0.6), s.NoShrink(true))
 	emptyText  = s.Of(s.TextColor(s.Palette.Text), s.Opacity(0.7), s.FontSize(13))
+	footer     = s.Of(s.Height(footerH), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.PaddingBottom(6))
+	footerText = s.Of(s.FontSize(10), s.TextColor(s.Palette.Text), s.Opacity(0.5), s.SingleLine(true))
+	actionBtn  = s.Of(s.Width(20), s.Height(20), s.Radius(10), s.Align(s.Center), s.Justify(s.Center),
+		s.Background(s.Palette.Background.Alpha(0.85)), s.TextColor(s.Palette.Text),
+		s.Hover(s.Background(s.Palette.Accent), s.TextColor(s.Palette.AccentText)))
 )
 
-var searchIcon = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>`))
+func svg(body string) *ui.SVG {
+	return ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">` + body + `</svg>`))
+}
 
-// NewPanel creates the hidden panel; onClick is called on the main thread
-// with the window the user clicked.
-func NewPanel(onClick func(id uint32)) *Panel {
-	p := &Panel{
+var (
+	searchIcon   = svg(`<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>`)
+	closeIcon    = svg(`<path d="M18 6 6 18M6 6l12 12"/>`)
+	minimizeIcon = svg(`<path d="M5 12h14"/>`)
+	quitIcon     = svg(`<path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.77.04"/>`)
+)
+
+func newPanel(onClick, onHover func(key uint64), onAction func(key uint64, act rune)) *Panel {
+	return &Panel{
 		cards:    ui.NewSignalFunc[[]*card](nil, func(a, b []*card) bool { return false }),
 		lay:      ui.NewSignal(layout{}),
-		selected: ui.NewSignal(uint32(0)),
+		look:     ui.NewSignal(look{Style: config.StyleThumbnails}),
+		selected: ui.NewSignal(uint64(0)),
 		query:    ui.NewSignal(""),
 		onClick:  onClick,
+		onHover:  onHover,
+		onAction: onAction,
 		thumbs:   map[uint32]cached{},
 		icons:    map[int32]cached{},
 	}
+}
+
+// NewPanel creates the hidden panel; the callbacks run on the main thread
+// with the key of the window the user clicked, pointed at or acted on.
+func NewPanel(onClick, onHover func(key uint64), onAction func(key uint64, act rune)) *Panel {
+	p := newPanel(onClick, onHover, onAction)
 	p.win = mygo.NewWindow(mygo.WindowOptions{
 		Title:         "CmdTab",
 		Panel:         true,
@@ -100,11 +132,12 @@ func (p *Panel) view() {
 			ui.Row().Style(filterBar).Children(func() {
 				ui.Icon(searchIcon).Style(s.Width(16), s.Height(16), s.TextColor(s.Palette.Text), s.Opacity(0.8))
 				ui.Text(p.query).Style(filterText)
-				ui.Text("⌫ 删除").Style(filterHint)
+				ui.Text("⌫ 删除  Esc 清除").Style(filterHint)
 			})
 		})
 		ui.Dynamic(func() {
 			lay := p.lay.Get()
+			lk := p.look.Get()
 			cards := p.cards.Get()
 			if len(cards) == 0 {
 				ui.Box().Style(s.Width(s.Fill), s.Grow(1), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
@@ -113,46 +146,129 @@ func (p *Panel) view() {
 				return
 			}
 			ui.Row().Style(s.Width(s.Fill), s.Grow(1), s.Wrap(true), s.Justify(s.Center),
-				s.AlignContent(s.Center), s.Gap(cardGap), s.Padding(outerPad)).Children(func() {
+				s.AlignContent(s.Center), s.Gap(cardGap), s.PaddingX(outerPad), s.PaddingTop(outerPad)).Children(func() {
 				for _, cd := range cards {
-					p.card(cd, lay)
+					p.card(cd, lay, lk)
 				}
+			})
+			ui.Box().Style(footer).Children(func() {
+				ui.Text(lk.Hints).Style(footerText)
 			})
 		})
 	})
 }
 
-func (p *Panel) card(cd *card, lay layout) {
-	id := cd.win.ID
-	ui.Column().Style(cardBase, s.Width(cardW(lay.ThumbW)), s.Dynamic(func() s.Attr {
-		if p.selected.Get() == id {
+func (p *Panel) actions(cd *card) {
+	button := func(icon *ui.SVG, label string, act rune) {
+		ui.Box().Style(actionBtn).Label(label).OnClick(func() { p.onAction(cd.key, act) }).Children(func() {
+			ui.Icon(icon).Style(s.Width(11), s.Height(11))
+		})
+	}
+	if !cd.win.Windowless {
+		button(closeIcon, "关闭窗口", hotkey.ActClose)
+		button(minimizeIcon, "最小化", hotkey.ActMinimize)
+	}
+	button(quitIcon, "退出应用", hotkey.ActQuit)
+}
+
+func badge(w windows.Window) string {
+	switch {
+	case w.Windowless:
+		return "无窗口"
+	case w.Minimized:
+		return "最小化"
+	case w.AppHidden:
+		return "已隐藏"
+	case w.FullScreen:
+		return "全屏"
+	case !w.OnCurrentSpace:
+		return "其他桌面"
+	}
+	return ""
+}
+
+func (p *Panel) card(cd *card, lay layout, lk look) {
+	key := cd.key
+	tag := badge(cd.win)
+	caption := cd.win.Caption(lk.Titles)
+	selectedStyle := s.Dynamic(func() s.Attr {
+		if p.selected.Get() == key {
 			return cardSelected
 		}
 		return s.Attr{}
-	})).OnClick(func() { p.onClick(id) }).Label(cd.win.AppName + " — " + cd.win.Label()).Children(func() {
-		ui.Box().Style(s.Width(lay.ThumbW), s.Height(lay.ThumbH), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-			ui.Show(func() bool { return cd.thumb.Get() != nil }, func() {
-				ui.Image(func() ui.ImageSource { return cd.thumb.Get() }).Fit(ui.Contain).
-					Style(s.Width(s.Fill), s.Height(s.Fill), s.Radius(4))
+	})
+	hover := func(in bool) {
+		cd.hovered.Set(in)
+		if in && lk.MouseHover {
+			p.onHover(key)
+		}
+	}
+	label := cd.win.AppName + " — " + cd.win.Label()
+
+	if lk.Style == config.StyleTitles {
+		textW := lay.ThumbW - 18 - 8 - 2*cardPad
+		if tag != "" {
+			textW -= 50
+		}
+		ui.Row().Style(rowBase, s.Width(cardW(lay.ThumbW)), selectedStyle).OnClick(func() { p.onClick(key) }).
+			OnHover(hover).Label(label).Children(func() {
+			if cd.icon != nil {
+				ui.Image(cd.icon).Style(smallIcon)
+			} else {
+				ui.Box().Style(smallIcon)
+			}
+			ui.Text(truncate(caption, textUnits(textW), lk.Truncation)).Style(titleText)
+			ui.Show(func() bool { return cd.hovered.Get() }, func() {
+				ui.Row().Style(s.Gap(4), s.NoShrink(true)).Children(func() { p.actions(cd) })
 			}, func() {
-				if cd.icon != nil {
-					side := min(lay.ThumbH*0.6, 96)
-					ui.Image(cd.icon).Style(s.Width(side), s.Height(side))
+				if tag != "" {
+					ui.Text(tag).Style(badgeText)
 				}
 			})
 		})
+		return
+	}
+
+	icons := lk.Style == config.StyleAppIcons
+	ui.Column().Style(cardBase, s.Width(cardW(lay.ThumbW)), selectedStyle).OnClick(func() { p.onClick(key) }).
+		OnHover(hover).Label(label).Children(func() {
+		ui.Box().Style(s.Width(lay.ThumbW), s.Height(lay.ThumbH), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+			bigIcon := func() {
+				if cd.icon != nil {
+					side := min(lay.ThumbH*0.6, 96)
+					if icons {
+						side = lay.ThumbH * 0.9
+					}
+					ui.Image(cd.icon).Style(s.Width(side), s.Height(side))
+				}
+			}
+			if icons {
+				bigIcon()
+			} else {
+				ui.Show(func() bool { return cd.thumb.Get() != nil }, func() {
+					ui.Image(func() ui.ImageSource { return cd.thumb.Get() }).Fit(ui.Contain).
+						Style(s.Width(s.Fill), s.Height(s.Fill), s.Radius(4))
+				}, bigIcon)
+			}
+			ui.Show(func() bool { return cd.hovered.Get() }, func() {
+				ui.Row().Style(s.Position(s.Absolute), s.Top(2), s.Right(2), s.Gap(4)).Children(func() { p.actions(cd) })
+			})
+		})
+		if icons {
+			ui.Text(truncate(caption, textUnits(lay.ThumbW), lk.Truncation)).Style(centerTitle)
+			return
+		}
 		ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
+			textW := lay.ThumbW - 24
 			if cd.icon != nil {
 				ui.Image(cd.icon).Style(smallIcon)
 			}
-			ui.Text(cd.win.Label()).Style(titleText)
-			switch {
-			case cd.win.Minimized:
-				ui.Text("最小化").Style(badgeText)
-			case cd.win.AppHidden:
-				ui.Text("已隐藏").Style(badgeText)
-			case !cd.win.OnCurrentSpace:
-				ui.Text("其他桌面").Style(badgeText)
+			if tag != "" {
+				textW -= 50
+			}
+			ui.Text(truncate(caption, textUnits(textW), lk.Truncation)).Style(titleText)
+			if tag != "" {
+				ui.Text(tag).Style(badgeText)
 			}
 		})
 	})
@@ -171,44 +287,60 @@ func bitmap[K comparable](cache map[K]cached, key K, img *image.RGBA) *ui.Bitmap
 }
 
 // Show fills the panel with ws, filtered by query, selects sel and shows it
-// centered in area.
-func (p *Panel) Show(ws []windows.Window, sel uint32, lay layout, area windows.Rect,
-	icons map[int32]*image.RGBA, thumbs map[uint32]*image.RGBA, query string) {
-	p.win.Update(func() {
-		cards := make([]*card, len(ws))
-		alive := map[uint32]bool{}
-		for i, w := range ws {
-			alive[w.ID] = true
-			cards[i] = &card{
-				win:   w,
-				icon:  bitmap(p.icons, w.PID, icons[w.PID]),
-				thumb: ui.NewSignal(bitmap(p.thumbs, w.ID, thumbs[w.ID])),
-			}
-		}
-		for id := range p.thumbs {
-			if !alive[id] {
-				delete(p.thumbs, id)
-			}
-		}
-		p.lay.Set(lay)
-		p.cards.Set(cards)
-		p.selected.Set(sel)
-		p.query.Set(query)
-	})
+// centered in area. It returns where the panel is.
+func (p *Panel) Show(ws []windows.Window, sel uint64, lay layout, lk look, area windows.Rect,
+	icons map[int32]*image.RGBA, thumbs map[uint32]*image.RGBA, query string) windows.Rect {
+	p.win.Update(func() { p.fill(ws, sel, lay, lk, icons, thumbs, query) })
+	x, y := int(area.X)+(int(area.W)-lay.W)/2, int(area.Y)+(int(area.H)-lay.H)/2
 	p.win.SetSize(lay.W, lay.H)
-	p.win.SetPosition(int(area.X)+(int(area.W)-lay.W)/2, int(area.Y)+(int(area.H)-lay.H)/2)
+	p.win.SetPosition(x, y)
 	p.win.ShowInactive()
+	return windows.Rect{X: float64(x), Y: float64(y), W: float64(lay.W), H: float64(lay.H)}
 }
 
-// Select highlights window id.
-func (p *Panel) Select(id uint32) { p.win.Update(func() { p.selected.Set(id) }) }
+// fill sets the panel's signals; main thread only.
+func (p *Panel) fill(ws []windows.Window, sel uint64, lay layout, lk look,
+	icons map[int32]*image.RGBA, thumbs map[uint32]*image.RGBA, query string) {
+	cards := make([]*card, len(ws))
+	alive := map[uint32]bool{}
+	for i, w := range ws {
+		alive[w.ID] = true
+		var thumb *ui.Bitmap
+		if !w.Windowless {
+			thumb = bitmap(p.thumbs, w.ID, thumbs[w.ID])
+		}
+		cards[i] = &card{
+			win:     w,
+			key:     w.Key(),
+			icon:    bitmap(p.icons, w.PID, icons[w.PID]),
+			thumb:   ui.NewSignal(thumb),
+			hovered: ui.NewSignal(false),
+		}
+	}
+	for id := range p.thumbs {
+		if !alive[id] {
+			delete(p.thumbs, id)
+		}
+	}
+	p.lay.Set(lay)
+	p.look.Set(lk)
+	p.cards.Set(cards)
+	p.selected.Set(sel)
+	p.query.Set(query)
+}
+
+// Raise puts the panel in front of the other CmdTab windows.
+func (p *Panel) Raise() { p.win.ShowInactive() }
+
+// Select highlights window key.
+func (p *Panel) Select(key uint64) { p.win.Update(func() { p.selected.Set(key) }) }
 
 // SetThumb shows a new picture of window id.
 func (p *Panel) SetThumb(id uint32, img *image.RGBA) {
 	p.win.Update(func() {
 		b := bitmap(p.thumbs, id, img)
 		for _, cd := range p.cards.Peek() {
-			if cd.win.ID == id {
+			if !cd.win.Windowless && cd.win.ID == id {
 				cd.thumb.Set(b)
 			}
 		}

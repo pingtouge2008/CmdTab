@@ -7,67 +7,265 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
-// Scope is which Spaces ⌘Tab shows windows of.
-type Scope string
+// Hold is the modifier held through a switch.
+type Hold string
 
 const (
-	ScopeAllSpaces    Scope = "all-spaces"
-	ScopeCurrentSpace Scope = "current-space"
+	HoldCommand Hold = "cmd"
+	HoldOption  Hold = "opt"
+	HoldControl Hold = "ctrl"
+)
+
+// NextKey is the key pressed with Hold to start a switch and go to the next window.
+type NextKey string
+
+const (
+	NextTab   NextKey = "tab"
+	NextGrave NextKey = "grave" // the key above Tab
+)
+
+// Apps is which apps' windows a shortcut shows.
+type Apps string
+
+const (
+	AppsAll    Apps = "all"
+	AppsActive Apps = "active"
+)
+
+// Release is what releasing Hold does.
+type Release string
+
+const (
+	ReleaseFocus    Release = "focus"     // switch to the selection
+	ReleaseKeepOpen Release = "keep-open" // stay open: Return or a click switches, Escape closes
+)
+
+// Shortcut is one way to start a switch, with its own filters.
+type Shortcut struct {
+	Enabled   bool    `json:"enabled"`
+	Hold      Hold    `json:"hold"`
+	Next      NextKey `json:"next"`
+	Apps      Apps    `json:"apps"`
+	AllSpaces bool    `json:"allSpaces"`
+	OnRelease Release `json:"onRelease"`
+}
+
+// Order is how the switcher sorts windows.
+type Order string
+
+const (
+	OrderRecentlyUsed    Order = "recently-used"
+	OrderRecentlyCreated Order = "recently-created"
+	OrderAlphabetical    Order = "alphabetical"
+)
+
+// Style is how the switcher shows windows.
+type Style string
+
+const (
+	StyleThumbnails Style = "thumbnails"
+	StyleAppIcons   Style = "app-icons"
+	StyleTitles     Style = "titles"
+)
+
+// Titles is the text under each window.
+type Titles string
+
+const (
+	TitlesWindow       Titles = "window"
+	TitlesApp          Titles = "app"
+	TitlesAppAndWindow Titles = "app-and-window"
+)
+
+// Truncation is where a title too long to show is cut.
+type Truncation string
+
+const (
+	TruncateEnd    Truncation = "end"
+	TruncateMiddle Truncation = "middle"
+	TruncateStart  Truncation = "start"
+)
+
+// Screen is the display the switcher shows on.
+type Screen string
+
+const (
+	ScreenMouse  Screen = "mouse"  // the display with the mouse
+	ScreenActive Screen = "active" // the display with the focused window
+	ScreenMain   Screen = "main"   // the display with the menu bar
+)
+
+// CursorFollow moves the mouse to the window switched to.
+type CursorFollow string
+
+const (
+	CursorNever       CursorFollow = "never"
+	CursorAlways      CursorFollow = "always"
+	CursorOtherScreen CursorFollow = "other-screen" // only when it is on another display
 )
 
 // Settings are the user's choices.
 type Settings struct {
-	CmdTabEnabled bool  `json:"cmdTabEnabled"`
-	CmdTabScope   Scope `json:"cmdTabScope"`
-	OptTabEnabled bool  `json:"optTabEnabled"`
-	// OptTabAllSpaces makes ⌥Tab show the app's windows on every Space.
-	OptTabAllSpaces   bool `json:"optTabAllSpaces"`
+	// Shortcuts holds the two shortcuts: by default ⌘Tab for every window
+	// and ⌥Tab for the active app's.
+	Shortcuts []Shortcut `json:"shortcuts"`
+
 	IncludeMinimized  bool `json:"includeMinimized"`
 	IncludeHidden     bool `json:"includeHidden"`
-	ActiveDisplayOnly bool `json:"activeDisplayOnly"`
-	// ShowDelayMs is how long ⌘ must be held after Tab before the panel
-	// shows; a quicker ⌘Tab switches straight to the previous window.
+	IncludeFullscreen bool `json:"includeFullscreen"`
+	// WindowlessApps lists running apps without windows after the windows.
+	WindowlessApps bool `json:"windowlessApps"`
+	// ActiveDisplayOnly keeps the windows on the display the switcher shows on.
+	ActiveDisplayOnly bool  `json:"activeDisplayOnly"`
+	Order             Order `json:"order"`
+
+	Style      Style      `json:"style"`
+	Titles     Titles     `json:"titles"`
+	Truncation Truncation `json:"truncation"`
+	Screen     Screen     `json:"screen"`
+	// ShowDelayMs is how long the hold key must be held after the next key
+	// before the panel shows; a quicker switch goes straight to the
+	// previous window.
 	ShowDelayMs int `json:"showDelayMs"`
 	// ThumbnailWidth is a thumbnail's width in points.
 	ThumbnailWidth int `json:"thumbnailWidth"`
+
+	MouseHover      bool         `json:"mouseHover"`
+	CursorFollow    CursorFollow `json:"cursorFollow"`
+	PreviewSelected bool         `json:"previewSelected"`
+
 	// ExcludedApps holds bundle IDs or app names to leave out.
 	ExcludedApps []string `json:"excludedApps"`
+	// IgnoreApps holds the apps in which the shortcuts go to the app
+	// rather than to CmdTab; IgnoreAppsFullscreen those in which they do
+	// while the app's window is full screen (remote desktops, VMs).
+	IgnoreApps           []string `json:"ignoreApps"`
+	IgnoreAppsFullscreen []string `json:"ignoreAppsFullscreen"`
+
+	// Settings of version 0.1, read once and moved into Shortcuts.
+	LegacyCmdTabEnabled   *bool  `json:"cmdTabEnabled,omitempty"`
+	LegacyCmdTabScope     string `json:"cmdTabScope,omitempty"`
+	LegacyOptTabEnabled   *bool  `json:"optTabEnabled,omitempty"`
+	LegacyOptTabAllSpaces *bool  `json:"optTabAllSpaces,omitempty"`
+}
+
+// DefaultShortcuts returns ⌘Tab for every window and ⌥Tab for the active
+// app's windows.
+func DefaultShortcuts() []Shortcut {
+	return []Shortcut{
+		{Enabled: true, Hold: HoldCommand, Next: NextTab, Apps: AppsAll, AllSpaces: true, OnRelease: ReleaseFocus},
+		{Enabled: true, Hold: HoldOption, Next: NextTab, Apps: AppsActive, AllSpaces: true, OnRelease: ReleaseFocus},
+	}
 }
 
 // Defaults returns the settings of a first launch.
 func Defaults() Settings {
 	return Settings{
-		CmdTabEnabled:    true,
-		CmdTabScope:      ScopeAllSpaces,
-		OptTabEnabled:    true,
-		OptTabAllSpaces:  true,
-		IncludeMinimized: true,
-		IncludeHidden:    true,
-		ShowDelayMs:      120,
-		ThumbnailWidth:   220,
+		Shortcuts:         DefaultShortcuts(),
+		IncludeMinimized:  true,
+		IncludeHidden:     true,
+		IncludeFullscreen: true,
+		WindowlessApps:    false,
+		Order:             OrderRecentlyUsed,
+		Style:             StyleThumbnails,
+		Titles:            TitlesWindow,
+		Truncation:        TruncateEnd,
+		Screen:            ScreenMouse,
+		ShowDelayMs:       120,
+		ThumbnailWidth:    220,
+		CursorFollow:      CursorNever,
+		IgnoreAppsFullscreen: []string{
+			"com.microsoft.rdc.macos", // Windows App (Remote Desktop)
+			"com.apple.ScreenSharing",
+			"com.teamviewer.TeamViewer",
+			"org.virtualbox.app.VirtualBoxVM",
+			"com.parallels.", // a prefix: every Parallels app
+			"com.vmware.fusion",
+		},
 	}
 }
 
-// Normalize clamps out-of-range values.
-func (s *Settings) Normalize() {
-	if s.CmdTabScope != ScopeCurrentSpace {
-		s.CmdTabScope = ScopeAllSpaces
+func oneOf[T ~string](v T, def T, all ...T) T {
+	if slices.Contains(all, v) {
+		return v
 	}
-	s.ShowDelayMs = min(max(s.ShowDelayMs, 0), 1000)
-	if s.ThumbnailWidth == 0 {
-		s.ThumbnailWidth = Defaults().ThumbnailWidth
-	}
-	s.ThumbnailWidth = min(max(s.ThumbnailWidth, 120), 400)
-	var ex []string
-	for _, a := range s.ExcludedApps {
-		if a = strings.TrimSpace(a); a != "" {
-			ex = append(ex, a)
+	return def
+}
+
+func cleanList(list []string) []string {
+	var out []string
+	for _, a := range list {
+		if a = strings.TrimSpace(a); a != "" && !slices.Contains(out, a) {
+			out = append(out, a)
 		}
 	}
-	s.ExcludedApps = ex
+	return out
+}
+
+// Normalize moves legacy settings over and replaces out-of-range values.
+func (s *Settings) Normalize() {
+	d := Defaults()
+	if len(s.Shortcuts) == 0 {
+		s.Shortcuts = DefaultShortcuts()
+		if s.LegacyCmdTabEnabled != nil {
+			s.Shortcuts[0].Enabled = *s.LegacyCmdTabEnabled
+		}
+		if s.LegacyCmdTabScope == "current-space" {
+			s.Shortcuts[0].AllSpaces = false
+		}
+		if s.LegacyOptTabEnabled != nil {
+			s.Shortcuts[1].Enabled = *s.LegacyOptTabEnabled
+		}
+		if s.LegacyOptTabAllSpaces != nil {
+			s.Shortcuts[1].AllSpaces = *s.LegacyOptTabAllSpaces
+		}
+	}
+	s.LegacyCmdTabEnabled, s.LegacyCmdTabScope, s.LegacyOptTabEnabled, s.LegacyOptTabAllSpaces = nil, "", nil, nil
+	for len(s.Shortcuts) < 2 {
+		s.Shortcuts = append(s.Shortcuts, DefaultShortcuts()[len(s.Shortcuts)])
+	}
+	s.Shortcuts = s.Shortcuts[:2]
+	for i := range s.Shortcuts {
+		sc, def := &s.Shortcuts[i], DefaultShortcuts()[i]
+		sc.Hold = oneOf(sc.Hold, def.Hold, HoldCommand, HoldOption, HoldControl)
+		sc.Next = oneOf(sc.Next, def.Next, NextTab, NextGrave)
+		sc.Apps = oneOf(sc.Apps, def.Apps, AppsAll, AppsActive)
+		sc.OnRelease = oneOf(sc.OnRelease, def.OnRelease, ReleaseFocus, ReleaseKeepOpen)
+	}
+	s.Order = oneOf(s.Order, d.Order, OrderRecentlyUsed, OrderRecentlyCreated, OrderAlphabetical)
+	s.Style = oneOf(s.Style, d.Style, StyleThumbnails, StyleAppIcons, StyleTitles)
+	s.Titles = oneOf(s.Titles, d.Titles, TitlesWindow, TitlesApp, TitlesAppAndWindow)
+	s.Truncation = oneOf(s.Truncation, d.Truncation, TruncateEnd, TruncateMiddle, TruncateStart)
+	s.Screen = oneOf(s.Screen, d.Screen, ScreenMouse, ScreenActive, ScreenMain)
+	s.CursorFollow = oneOf(s.CursorFollow, d.CursorFollow, CursorNever, CursorAlways, CursorOtherScreen)
+	s.ShowDelayMs = min(max(s.ShowDelayMs, 0), 1000)
+	if s.ThumbnailWidth == 0 {
+		s.ThumbnailWidth = d.ThumbnailWidth
+	}
+	s.ThumbnailWidth = min(max(s.ThumbnailWidth, 120), 400)
+	s.ExcludedApps = cleanList(s.ExcludedApps)
+	s.IgnoreApps = cleanList(s.IgnoreApps)
+	s.IgnoreAppsFullscreen = cleanList(s.IgnoreAppsFullscreen)
+}
+
+// AppMatches reports whether an app with this bundle ID and name is in
+// list, by bundle ID, by name (ignoring case), or by a bundle ID prefix
+// ending in a dot ("com.parallels.").
+func AppMatches(list []string, bundleID, name string) bool {
+	for _, e := range list {
+		switch {
+		case e == "":
+		case strings.EqualFold(e, bundleID), strings.EqualFold(e, name):
+			return true
+		case strings.HasSuffix(e, ".") && bundleID != "" && strings.HasPrefix(strings.ToLower(bundleID), strings.ToLower(e)):
+			return true
+		}
+	}
+	return false
 }
 
 // Load reads the settings at path; a missing file gives the defaults.
@@ -80,6 +278,7 @@ func Load(path string) (Settings, error) {
 	if err != nil {
 		return s, err
 	}
+	s.Shortcuts = nil // a file of version 0.1 has none: Normalize migrates it
 	if err := json.Unmarshal(b, &s); err != nil {
 		return Defaults(), err
 	}

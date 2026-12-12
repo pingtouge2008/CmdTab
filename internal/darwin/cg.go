@@ -14,6 +14,22 @@ import (
 // CGRect matches CoreGraphics' CGRect (origin, size) on 64-bit.
 type CGRect struct{ X, Y, W, H float64 }
 
+// CGPoint is a point in global display coordinates (origin top left).
+type CGPoint struct{ X, Y float64 }
+
+// CursorLocation returns where the mouse pointer is.
+func CursorLocation() CGPoint {
+	ev := cgEventCreate(0)
+	if ev == 0 {
+		return CGPoint{}
+	}
+	defer CFRelease(ev)
+	return CGEventGetLocation(ev)
+}
+
+// WarpCursor moves the mouse pointer to p without making a mouse event.
+func WarpCursor(p CGPoint) { cgWarpMouseCursorPosition(p) }
+
 // CGWindowList options.
 const (
 	WindowListOptionAll                     = 0
@@ -69,6 +85,9 @@ var (
 	CGEventGetFlags             func(ev CFRef) uint64
 	cgEventSourceFlagsState     func(state int32) uint64
 
+	cgWarpMouseCursorPosition      func(p CGPoint) int32
+	CGEventGetLocation             func(ev CFRef) CGPoint
+	cgEventCreate                  func(src uintptr) CFRef
 	cgPreflightScreenCaptureAccess func() bool
 	cgRequestScreenCaptureAccess   func() bool
 
@@ -96,6 +115,9 @@ func initCG() {
 	reg(&CGEventGetIntegerValueField, "CGEventGetIntegerValueField")
 	reg(&CGEventGetFlags, "CGEventGetFlags")
 	reg(&cgEventSourceFlagsState, "CGEventSourceFlagsState")
+	reg(&cgWarpMouseCursorPosition, "CGWarpMouseCursorPosition")
+	reg(&CGEventGetLocation, "CGEventGetLocation")
+	reg(&cgEventCreate, "CGEventCreate")
 	optional(&cgPreflightScreenCaptureAccess, libCG, "CGPreflightScreenCaptureAccess")
 	optional(&cgRequestScreenCaptureAccess, libCG, "CGRequestScreenCaptureAccess")
 	deviceRGB = cgColorSpaceCreateDeviceRGB()

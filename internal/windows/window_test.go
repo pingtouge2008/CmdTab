@@ -1,6 +1,11 @@
 package windows
 
-import "testing"
+import (
+	"slices"
+	"testing"
+
+	"cmdtab/internal/config"
+)
 
 func ids(ws []Window) []uint32 {
 	out := make([]uint32, len(ws))
@@ -22,7 +27,7 @@ func TestSortMRUThenGroups(t *testing.T) {
 	var m MRU
 	m.Touch(1)
 	m.Touch(6) // 6 is now the most recent, then 1
-	Sort(ws, m.Ranker())
+	Sort(ws, config.OrderRecentlyUsed, m.Ranker())
 	got := ids(ws)
 	want := []uint32{6, 1, 2, 4, 5, 3}
 	for i := range want {
@@ -68,5 +73,39 @@ func TestOptionsKeep(t *testing.T) {
 	}
 	if (Options{OnlyPID: 7}).Keep(Window{PID: 8}) {
 		t.Error("OnlyPID should drop other apps")
+	}
+}
+
+func TestSortOtherOrdersAndWindowless(t *testing.T) {
+	all := []Window{
+		{ID: 10, PID: 1, AppName: "Zed", Title: "b"},
+		{ID: 30, PID: 2, AppName: "alpha", Title: "x"},
+		{ID: 20, PID: 1, AppName: "Zed", Title: "a"},
+	}
+	apps := []App{{PID: 1, Name: "Zed"}, {PID: 3, Name: "Music"}, {PID: 4, Name: "Finder", BundleID: "com.apple.finder"}, {PID: 5, Name: "Books"}}
+	ws := AddWindowless(slices.Clone(all), all, apps)
+	none := func(uint32) int { return -1 }
+
+	Sort(ws, config.OrderAlphabetical, none)
+	if got := ids(ws); !slices.Equal(got, []uint32{30, 20, 10, 0, 0}) || ws[3].AppName != "Books" || ws[4].AppName != "Music" {
+		t.Errorf("alphabetical = %v %s %s", got, ws[3].AppName, ws[4].AppName)
+	}
+	Sort(ws, config.OrderRecentlyCreated, none)
+	if got := ids(ws); !slices.Equal(got, []uint32{30, 20, 10, 0, 0}) {
+		t.Errorf("recently created = %v", got)
+	}
+	if ws[3].Key() == ws[4].Key() || ws[3].Key() == 0 {
+		t.Error("windowless keys clash")
+	}
+}
+
+func TestCaption(t *testing.T) {
+	w := Window{AppName: "Safari", Title: "Apple"}
+	for titles, want := range map[config.Titles]string{
+		config.TitlesWindow: "Apple", config.TitlesApp: "Safari", config.TitlesAppAndWindow: "Safari — Apple",
+	} {
+		if got := w.Caption(titles); got != want {
+			t.Errorf("Caption(%s) = %q, want %q", titles, got, want)
+		}
 	}
 }

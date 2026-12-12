@@ -20,7 +20,8 @@ var (
 	selSharedWorkspace, selFrontmostApplication, selProcessIdentifier,
 	selRunningAppWithPID, selBundleIdentifier, selLocalizedName, selIsHidden,
 	selActivationPolicy, selIcon, selCGImageForRect, selUTF8String,
-	selActivateWithOptions, selUnhide, selIsTerminated objc.SEL
+	selActivateWithOptions, selUnhide, selIsTerminated, selHide, selTerminate,
+	selRunningApplications, selCount, selObjectAtIndex objc.SEL
 )
 
 func initAppKit() {
@@ -42,6 +43,11 @@ func initAppKit() {
 	selActivateWithOptions = objc.RegisterName("activateWithOptions:")
 	selUnhide = objc.RegisterName("unhide")
 	selIsTerminated = objc.RegisterName("isTerminated")
+	selHide = objc.RegisterName("hide")
+	selTerminate = objc.RegisterName("terminate")
+	selRunningApplications = objc.RegisterName("runningApplications")
+	selCount = objc.RegisterName("count")
+	selObjectAtIndex = objc.RegisterName("objectAtIndex:")
 }
 
 // withPool runs fn inside an autorelease pool, as AppKit calls made off the
@@ -99,21 +105,70 @@ type AppInfo struct {
 	Exists bool
 }
 
+func appInfo(app objc.ID, info *AppInfo) {
+	info.Exists = true
+	info.BundleID = nsString(app.Send(selBundleIdentifier))
+	info.Name = nsString(app.Send(selLocalizedName))
+	info.Hidden = objc.Send[bool](app, selIsHidden)
+	info.Policy = int(objc.Send[int64](app, selActivationPolicy))
+}
+
 // App describes the running app with process ID pid.
 func App(pid int32) AppInfo {
 	info := AppInfo{PID: pid}
+	withPool(func() {
+		if app := runningApp(pid); app != 0 {
+			appInfo(app, &info)
+		}
+	})
+	return info
+}
+
+// RunningApps lists the running apps that show in the Dock.
+func RunningApps() []AppInfo {
+	var out []AppInfo
+	withPool(func() {
+		ws := objc.ID(clsWorkspace).Send(selSharedWorkspace)
+		arr := ws.Send(selRunningApplications)
+		if arr == 0 {
+			return
+		}
+		n := objc.Send[uint64](arr, selCount)
+		for i := range n {
+			app := arr.Send(selObjectAtIndex, i)
+			if app == 0 || objc.Send[int64](app, selActivationPolicy) != 0 || objc.Send[bool](app, selIsTerminated) {
+				continue
+			}
+			info := AppInfo{PID: objc.Send[int32](app, selProcessIdentifier)}
+			appInfo(app, &info)
+			out = append(out, info)
+		}
+	})
+	return out
+}
+
+// QuitApp asks app pid to quit.
+func QuitApp(pid int32) {
+	withPool(func() {
+		if app := runningApp(pid); app != 0 {
+			app.Send(selTerminate)
+		}
+	})
+}
+
+// ToggleHidden hides app pid, or unhides it.
+func ToggleHidden(pid int32) {
 	withPool(func() {
 		app := runningApp(pid)
 		if app == 0 {
 			return
 		}
-		info.Exists = true
-		info.BundleID = nsString(app.Send(selBundleIdentifier))
-		info.Name = nsString(app.Send(selLocalizedName))
-		info.Hidden = objc.Send[bool](app, selIsHidden)
-		info.Policy = int(objc.Send[int64](app, selActivationPolicy))
+		if objc.Send[bool](app, selIsHidden) {
+			app.Send(selUnhide)
+		} else {
+			app.Send(selHide)
+		}
 	})
-	return info
 }
 
 // AppIcon renders the icon of app pid at size x size pixels.

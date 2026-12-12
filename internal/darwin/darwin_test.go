@@ -54,3 +54,11 @@ func TestKeyTable(t *testing.T) {
 		t.Errorf("Tab/Escape should type nothing printable: %q %q", tbl[48][0], tbl[53][0])
 	}
 }
+
+func TestCursorLocation(t *testing.T) {
+	p := CursorLocation()
+	t.Logf("cursor at %+v", p)
+	if p.X != p.X || p.Y != p.Y { // NaN: the struct return came back garbled
+		t.Fatal("bad cursor location")
+	}
+}

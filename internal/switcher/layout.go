@@ -16,6 +16,7 @@ const (
 	thumbAR   = 0.625 // thumbnails are 16:10 boxes
 	minThumbW = 100
 	headerH   = 36  // the filter bar, while there is a filter
+	footerH   = 22  // the hints of the window action keys
 	emptyW    = 420 // the panel with no window matching the filter
 	emptyH    = 70
 )
@@ -29,27 +30,33 @@ type layout struct {
 }
 
 func cardW(thumbW float32) float32 { return thumbW + 2*cardPad }
-func cardH(thumbH float32) float32 { return thumbH + innerGap + titleH + 2*cardPad }
+func cardH(thumbH float32) float32 {
+	if thumbH == 0 { // the titles style: a row
+		return titleH + 2*cardPad
+	}
+	return thumbH + innerGap + titleH + 2*cardPad
+}
 
-// computeLayout fits n cards of thumbnails thumbW wide in the work area
-// area, below the filter bar when header is set, shrinking the thumbnails
+// computeLayout fits n cards of pictures thumbW wide and ar times as high
+// (0 for cards without one) in the work area area, below the filter bar
+// when header is set and above the key hints, shrinking the pictures
 // while the cards don't fit.
-func computeLayout(n int, thumbW float32, area windows.Rect, header bool) layout {
+func computeLayout(n int, thumbW, ar float32, area windows.Rect, header bool) layout {
 	maxW, maxH := float32(area.W)*0.92, float32(area.H)*0.85
 	l := layout{Header: header}
-	top := float32(0)
+	top := float32(footerH)
 	if header {
-		top = headerH
+		top += headerH
 	}
 	if n == 0 {
-		l.ThumbW, l.ThumbH = thumbW, float32(math.Round(float64(thumbW*thumbAR)))
+		l.ThumbW, l.ThumbH = thumbW, float32(math.Round(float64(thumbW*ar)))
 		l.Cols, l.Rows = 1, 1
 		l.W, l.H = emptyW, int(top)+emptyH+2*outerPad
 		return l
 	}
 	for {
 		l.ThumbW = thumbW
-		l.ThumbH = float32(math.Round(float64(thumbW * thumbAR)))
+		l.ThumbH = float32(math.Round(float64(thumbW * ar)))
 		cw, ch := cardW(l.ThumbW), cardH(l.ThumbH)
 		perRow := max(1, int((maxW-2*outerPad+cardGap)/(cw+cardGap)))
 		l.Cols = max(1, min(n, perRow))

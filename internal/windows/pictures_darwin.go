@@ -68,7 +68,7 @@ func (p *Pictures) Capture(ws []Window, done func(id uint32, img *image.RGBA)) {
 	for range 4 {
 		wg.Go(func() {
 			for w := range jobs {
-				if w.Minimized {
+				if w.Minimized || w.Windowless {
 					continue
 				}
 				img := darwin.CaptureWindow(w.ID, mw, mh)
@@ -109,4 +109,17 @@ func (p *Pictures) Retain(ws []Window) {
 			delete(p.icons, pid)
 		}
 	}
+}
+
+// CaptureFull takes a picture of w at up to maxW x maxH pixels, nil when it
+// can't or shows nothing.
+func CaptureFull(w Window, maxW, maxH int) *image.RGBA {
+	if w.Windowless || w.Minimized || !darwin.CanCaptureWindows() {
+		return nil
+	}
+	img := darwin.CaptureWindow(w.ID, maxW, maxH)
+	if img == nil || darwin.IsBlank(img) {
+		return nil
+	}
+	return img
 }

@@ -23,7 +23,8 @@ var (
 )
 
 var ax struct {
-	windows, title, minimized, subrole, main, raise, focusedWindow CFRef
+	windows, title, minimized, subrole, main, raise, focusedWindow,
+	fullScreen, closeButton, press CFRef
 }
 
 func initAX() {
@@ -45,6 +46,9 @@ func initAX() {
 	ax.main = CFStr("AXMain")
 	ax.raise = CFStr("AXRaise")
 	ax.focusedWindow = CFStr("AXFocusedWindow")
+	ax.fullScreen = CFStr("AXFullScreen")
+	ax.closeButton = CFStr("AXCloseButton")
+	ax.press = CFStr("AXPress")
 }
 
 // AccessibilityTrusted reports the Accessibility permission.
@@ -52,10 +56,11 @@ func AccessibilityTrusted() bool { return axIsProcessTrusted() }
 
 // AXWindow describes a window as the Accessibility API sees it.
 type AXWindow struct {
-	ID        uint32
-	Title     string
-	Minimized bool
-	Subrole   string
+	ID         uint32
+	Title      string
+	Minimized  bool
+	FullScreen bool
+	Subrole    string
 }
 
 func copyAttr(el, attr CFRef) CFRef {
@@ -95,6 +100,10 @@ func describe(el CFRef) AXWindow {
 	if m := copyAttr(el, ax.minimized); m != 0 {
 		w.Minimized = Bool(m)
 		CFRelease(m)
+	}
+	if f := copyAttr(el, ax.fullScreen); f != 0 {
+		w.FullScreen = Bool(f)
+		CFRelease(f)
 	}
 	if s := copyAttr(el, ax.subrole); s != 0 {
 		w.Subrole = GoString(s)
@@ -211,4 +220,50 @@ func RaiseWindow(pid int32, wid uint32) bool {
 	axUIElementSetAttributeValue(el, ax.main, KCFBooleanTrue)
 	axUIElementPerformAction(el, ax.raise)
 	return true
+}
+
+func withWindow(pid int32, wid uint32, fn func(el CFRef)) bool {
+	el := findWindow(pid, wid)
+	if el == 0 {
+		return false
+	}
+	defer CFRelease(el)
+	axUIElementSetMessagingTimeout(el, 0.5)
+	fn(el)
+	return true
+}
+
+func toggle(el, attr CFRef) {
+	on := false
+	if v := copyAttr(el, attr); v != 0 {
+		on = Bool(v)
+		CFRelease(v)
+	}
+	val := KCFBooleanTrue
+	if on {
+		val = KCFBooleanFalse
+	}
+	axUIElementSetAttributeValue(el, attr, val)
+}
+
+// CloseWindow presses the close button of window wid of app pid.
+func CloseWindow(pid int32, wid uint32) bool {
+	ok := false
+	withWindow(pid, wid, func(el CFRef) {
+		if b := copyAttr(el, ax.closeButton); b != 0 {
+			ok = axUIElementPerformAction(b, ax.press) == 0
+			CFRelease(b)
+		}
+	})
+	return ok
+}
+
+// ToggleMinimized minimizes window wid of app pid, or un-minimizes it.
+func ToggleMinimized(pid int32, wid uint32) bool {
+	return withWindow(pid, wid, func(el CFRef) { toggle(el, ax.minimized) })
+}
+
+// ToggleFullScreen makes window wid of app pid full screen, or not.
+func ToggleFullScreen(pid int32, wid uint32) bool {
+	return withWindow(pid, wid, func(el CFRef) { toggle(el, ax.fullScreen) })
 }

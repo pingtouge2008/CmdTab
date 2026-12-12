@@ -21,10 +21,10 @@ The MyGo source is at `go list -m -f '{{.Dir}}' github.com/egoist/mygo`; check A
 ## Layout
 
 - `internal/darwin`: thin purego bindings. CoreFoundation helpers (`cf.go`), CGWindowList/capture/event tap (`cg.go`), Accessibility (`ax.go`), SkyLight private API for Spaces and focusing (`skylight.go`), AppKit via `purego/objc` (`appkit.go`), keyboard layout via TIS/UCKeyTranslate (`keyboard.go`).
-- `internal/hotkey`: `machine.go` is the pure, unit-tested key state machine (which events to swallow, which commands to emit). `tap_darwin.go` runs the CGEventTap on its own locked OS thread.
+- `internal/hotkey`: `machine.go` is the pure, unit-tested key state machine (which events to swallow, which commands to emit). Shortcuts are `Binding`s (hold flag + next key + keep-open); window actions are letters pressed with `ActionModifier(hold)` (⌃, or ⌥ when ⌃ is the hold key), since plain letters filter. `tap_darwin.go` runs the CGEventTap on its own locked OS thread.
 - `internal/windows`: enumeration and filtering (`list_darwin.go`), `Options.Keep`, MRU ordering, the typed-filter matcher (`filter.go`), thumbnail/icon cache.
-- `internal/switcher`: `Controller` (one goroutine owns the switch state; other goroutines `post` closures to it), `Panel` (MyGo view), `layout.go` (pure grid math).
-- `internal/app`: wiring, menu bar icon, settings window, permissions. `internal/config`: JSON settings.
+- `internal/switcher`: `Controller` (one goroutine owns the switch state; other goroutines `post` closures to it), `Panel` (MyGo view; cards are keyed by `Window.Key()` because windowless-app entries have ID 0), `Preview` (full-size preview window), `layout.go` (pure grid math), `look.go` (styles, truncation, hints), `bindings.go` (settings → key machine, ignore rules).
+- `internal/app`: wiring, menu bar icon, settings window, permissions. `internal/config`: JSON settings; `Normalize` migrates the 0.1 fields (`cmdTabEnabled`…) into `Shortcuts` and clamps enums.
 
 ## Rules learned the hard way
 
@@ -35,6 +35,8 @@ The MyGo source is at `go list -m -f '{{.Dir}}' github.com/egoist/mygo`; check A
 - The theme's `TextMuted` color is nearly invisible on the HUD panel material: use `Palette.Text` with opacity.
 - Keep platform-free logic (machine, filter, layout, options, config) in files without build tags so it stays unit-testable.
 - Don't simulate keystrokes (CGEventPost) on the user's live desktop to test: they may be using it, and a stray click or key lands in their apps. Prefer unit tests and `ui.Tester` (`tt.Image()` renders a view to PNG).
+- MyGo and CoreGraphics share screen coordinates (points, top left of the main display), so CG mouse locations compare directly with panel positions.
+- Some symbols (⎋) are missing from the UI font and render as other glyphs: write "Esc".
 - AltTab may be installed and also bound to ⌘Tab; it competes for the shortcut.
 - Rebuilding changes the ad-hoc signature, so macOS may need Accessibility/Screen Recording granted again.
 

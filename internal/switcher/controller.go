@@ -1,4 +1,4 @@
-// Package switcher runs a switch: it lists the windows when ⌘Tab or ⌥Tab
+// Package switcher runs a switch: it lists the windows when a shortcut
 // starts one, moves the selection, shows the panel and focuses the choice.
 package switcher
 
@@ -30,6 +30,7 @@ func init() {
 type Controller struct {
 	machine *hotkey.Machine
 	panel   *Panel
+	preview *Preview
 	pics    *windows.Pictures
 	mru     *windows.MRU
 
@@ -38,28 +39,42 @@ type Controller struct {
 
 	internal chan func()
 	active   atomic.Bool
+	// ignored is set while the frontmost app keeps the shortcuts.
+	ignored atomic.Bool
 
 	// Run's goroutine only.
-	gen   int
-	full  []windows.Window // the windows of this switch
-	query string           // what the user typed to filter them
-	list  []windows.Window // those matching query, as shown
-	sel   int
-	lay   layout
-	shown bool
-	area  windows.Rect
+	gen        int
+	st         config.Settings  // the settings of this switch
+	full       []windows.Window // the windows of this switch
+	query      string           // what the user typed to filter them
+	list       []windows.Window // those matching query, as shown
+	sel        int
+	lay        layout
+	look       look
+	shown      bool
+	area       windows.Rect // the work area of the display the panel is on
+	panelRect  windows.Rect
+	scale      float64
+	previewKey uint64
 }
 
 // New makes a controller; call it on the main thread once the app is ready.
 func New(m *hotkey.Machine, s config.Settings) *Controller {
 	c := &Controller{
 		machine:  m,
-		pics:     windows.NewPictures(440, 275, 64),
+		pics:     windows.NewPictures(440, 275, 128),
 		mru:      &windows.MRU{},
 		settings: s,
 		internal: make(chan func(), 16),
 	}
-	c.panel = NewPanel(func(id uint32) { c.post(func() { c.clicked(id) }) })
+	c.panel = NewPanel(
+		func(key uint64) { c.post(func() { c.clicked(key) }) },
+		func(key uint64) { c.post(func() { c.hovered(key) }) },
+		func(key uint64, act rune) { c.post(func() { c.action(key, act) }) },
+	)
+	c.preview = NewPreview()
+	m.SetConfig(Bindings(s))
+	m.SetIgnore(c.ignored.Load)
 	return c
 }
 
@@ -68,7 +83,7 @@ func (c *Controller) SetSettings(s config.Settings) {
 	c.mu.Lock()
 	c.settings = s
 	c.mu.Unlock()
-	c.machine.SetConfig(hotkey.Config{CmdTab: s.CmdTabEnabled, OptTab: s.OptTabEnabled})
+	c.machine.SetConfig(Bindings(s))
 }
 
 func (c *Controller) current() config.Settings {
@@ -101,13 +116,21 @@ func (c *Controller) Run(events <-chan hotkey.Event) {
 	}
 }
 
+// trackFocus notes the focused window for the order of recent use, and
+// whether the frontmost app keeps the shortcuts.
 func (c *Controller) trackFocus() {
 	t := time.NewTicker(400 * time.Millisecond)
 	defer t.Stop()
 	for range t.C {
-		if !c.active.Load() {
-			c.mru.Touch(windows.FocusedWindow())
+		if c.active.Load() {
+			continue
 		}
+		c.mru.Touch(windows.FocusedWindow())
+		st := c.current()
+		app := windows.FrontmostApp()
+		c.ignored.Store(ShouldIgnore(st, app.BundleID, app.Name, func() bool {
+			return windows.FrontmostFullScreen(app.PID)
+		}))
 	}
 }
 
@@ -134,11 +157,41 @@ func (c *Controller) handle(ev hotkey.Event) {
 		if r := []rune(c.query); len(r) > 0 {
 			c.setQuery(string(r[:len(r)-1]))
 		}
+	case hotkey.ClearFilter:
+		c.setQuery("")
+	case hotkey.Action:
+		if c.sel < len(c.list) {
+			c.action(c.list[c.sel].Key(), ev.Char)
+		}
+	case hotkey.MouseDown:
+		// A click outside the panel ends the switch; one on it is the panel's.
+		if c.active.Load() && (!c.shown || !c.panelRect.Contains(ev.X, ev.Y)) {
+			c.machine.Reset()
+			c.end()
+		}
 	case hotkey.Commit:
 		c.commit()
 	case hotkey.Cancel:
 		c.end()
 	}
+}
+
+func toRect(r mygo.Rectangle) windows.Rect {
+	return windows.Rect{X: float64(r.X), Y: float64(r.Y), W: float64(r.Width), H: float64(r.Height)}
+}
+
+// display picks the display to show the panel on.
+func (c *Controller) display(screen config.Screen, focused uint32) mygo.Display {
+	switch screen {
+	case config.ScreenMain:
+		return mygo.Screen.PrimaryDisplay()
+	case config.ScreenActive:
+		if r, ok := windows.Bounds(focused); ok {
+			x, y := r.Center()
+			return mygo.Screen.DisplayNearestPoint(mygo.Point{X: int(x), Y: int(y)})
+		}
+	}
+	return mygo.Screen.DisplayNearestPoint(mygo.Screen.CursorScreenPoint())
 }
 
 func (c *Controller) open(ev hotkey.Event) {
@@ -150,33 +203,37 @@ func (c *Controller) open(ev hotkey.Event) {
 	c.gen++
 	gen := c.gen
 	st := c.current()
+	c.st = st
+	sc := st.Shortcuts[min(ev.Shortcut, len(st.Shortcuts)-1)]
 	// The keyboard layout may have changed since the last switch; it is
 	// read on the main thread, in time for the first key typed.
 	go mygo.RunOnMain(hotkey.RefreshKeymap)
 
 	// The window the user is in comes first.
-	c.mru.Touch(windows.FocusedWindow())
+	focused := windows.FocusedWindow()
+	c.mru.Touch(focused)
 
 	o := windows.Options{
-		AllSpaces:        st.CmdTabScope == config.ScopeAllSpaces,
-		IncludeMinimized: st.IncludeMinimized,
-		IncludeHidden:    st.IncludeHidden,
-		Excluded:         st.ExcludedApps,
+		AllSpaces:         sc.AllSpaces,
+		IncludeMinimized:  st.IncludeMinimized,
+		IncludeHidden:     st.IncludeHidden,
+		IncludeFullscreen: st.IncludeFullscreen,
+		Excluded:          st.ExcludedApps,
 	}
-	if ev.Mode == hotkey.ModeApp {
+	if sc.Apps == config.AppsActive {
 		o.OnlyPID = windows.FrontmostPID()
-		o.AllSpaces = st.OptTabAllSpaces
 	}
-	d := mygo.Screen.DisplayNearestPoint(mygo.Screen.CursorScreenPoint())
-	c.area = windows.Rect{X: float64(d.WorkArea.X), Y: float64(d.WorkArea.Y), W: float64(d.WorkArea.Width), H: float64(d.WorkArea.Height)}
+	d := c.display(st.Screen, focused)
+	c.area = toRect(d.WorkArea)
+	c.scale = max(d.ScaleFactor, 1)
 	if st.ActiveDisplayOnly {
-		b := windows.Rect{X: float64(d.Bounds.X), Y: float64(d.Bounds.Y), W: float64(d.Bounds.Width), H: float64(d.Bounds.Height)}
+		b := toRect(d.Bounds)
 		o.Display = &b
 	}
 
-	list, all := windows.List(o, c.mru)
+	list, all := windows.List(o, st.Order, st.WindowlessApps && sc.Apps == config.AppsAll, c.mru)
 	c.full, c.list, c.query = list, list, ""
-	c.pics.Retain(all)
+	c.pics.Retain(append(all, list...))
 	c.sel = 0
 	if len(list) > 1 {
 		c.sel = 1
@@ -184,24 +241,30 @@ func (c *Controller) open(ev hotkey.Event) {
 			c.sel = len(list) - 1
 		}
 	}
+	c.look = lookOf(st, HoldFlag(sc.Hold))
 	c.lay = c.layout()
 	c.shown = false
+	c.previewKey = 0
 	if len(list) == 0 {
 		return
 	}
 
-	scale := max(d.ScaleFactor, 1)
-	tw := float64(st.ThumbnailWidth)
-	c.pics.SetSize(int(tw*scale), int(tw*thumbAR*scale))
-	go c.pics.Capture(list, func(id uint32, img *image.RGBA) {
-		c.post(func() {
-			if c.gen == gen && c.shown {
-				c.panel.SetThumb(id, img)
-			}
+	if st.Style == config.StyleThumbnails {
+		tw := float64(c.lay.ThumbW)
+		c.pics.SetSize(int(tw*c.scale), int(tw*thumbAR*c.scale))
+		go c.pics.Capture(list, func(id uint32, img *image.RGBA) {
+			c.post(func() {
+				if c.gen == gen && c.shown {
+					c.panel.SetThumb(id, img)
+				}
+			})
 		})
-	})
+	}
 
 	delay := time.Duration(st.ShowDelayMs) * time.Millisecond
+	if sc.OnRelease == config.ReleaseKeepOpen {
+		delay = 0 // nothing happens on release: show at once
+	}
 	time.AfterFunc(delay, func() { c.post(func() { c.show(gen) }) })
 }
 
@@ -213,7 +276,8 @@ func (c *Controller) show(gen int) {
 }
 
 func (c *Controller) layout() layout {
-	return computeLayout(len(c.list), float32(c.current().ThumbnailWidth), c.area, c.query != "")
+	w, ar := pictureSize(c.st.Style, c.st.ThumbnailWidth)
+	return computeLayout(len(c.list), w, ar, c.area, c.query != "")
 }
 
 // render shows the panel as the state is.
@@ -228,16 +292,23 @@ func (c *Controller) render() {
 		if _, ok := icons[w.PID]; !ok {
 			icons[w.PID] = c.pics.Icon(w.PID)
 		}
+		if w.Windowless {
+			continue
+		}
 		if img := c.pics.Thumb(w.ID); img != nil {
 			thumbs[w.ID] = img
 		}
 	}
-	var sel uint32
-	if c.sel < len(c.list) {
-		sel = c.list[c.sel].ID
-	}
 	c.shown = true
-	c.panel.Show(c.list, sel, c.lay, c.area, icons, thumbs, c.query)
+	c.panelRect = c.panel.Show(c.list, c.selectedKey(), c.lay, c.look, c.area, icons, thumbs, c.query)
+	c.updatePreview()
+}
+
+func (c *Controller) selectedKey() uint64 {
+	if c.sel < len(c.list) {
+		return c.list[c.sel].Key()
+	}
+	return 0
 }
 
 // setQuery filters the windows by q and shows the result at once, even
@@ -271,10 +342,121 @@ func (c *Controller) moveRow(dir int) {
 }
 
 func (c *Controller) selectIndex(i int) {
+	if i == c.sel {
+		return
+	}
 	c.sel = i
 	if c.shown {
-		c.panel.Select(c.list[c.sel].ID)
+		c.panel.Select(c.list[c.sel].Key())
+		c.updatePreview()
 	}
+}
+
+// updatePreview shows the selected window at full size, when set and it
+// can be pictured: on the current Space and not minimized.
+func (c *Controller) updatePreview() {
+	if !c.st.PreviewSelected || !c.shown || c.sel >= len(c.list) {
+		return
+	}
+	w := c.list[c.sel]
+	key := w.Key()
+	if key == c.previewKey {
+		return
+	}
+	c.previewKey = key
+	if w.Windowless || w.Minimized || !w.OnCurrentSpace || w.AppHidden {
+		c.preview.Hide()
+		return
+	}
+	gen, scale := c.gen, c.scale
+	go func() {
+		img := windows.CaptureFull(w, int(w.Bounds.W*scale), int(w.Bounds.H*scale))
+		c.post(func() {
+			if c.gen != gen || c.previewKey != key || !c.active.Load() {
+				return
+			}
+			if img == nil {
+				c.preview.Hide()
+				return
+			}
+			c.preview.Show(img, w.Bounds)
+			c.panel.Raise()
+		})
+	}()
+}
+
+// action acts on window key: close, minimize, quit, hide or full screen.
+func (c *Controller) action(key uint64, act rune) {
+	if !c.active.Load() {
+		return
+	}
+	i := c.indexOf(key)
+	if i < 0 {
+		return
+	}
+	w := c.list[i]
+	if debug {
+		log.Printf("switcher: action %q on %q", act, w.Label())
+	}
+	change := func(match func(windows.Window) bool, edit func(*windows.Window) bool) {
+		var out []windows.Window
+		for _, x := range c.full {
+			if match(x) && !edit(&x) {
+				continue // dropped
+			}
+			out = append(out, x)
+		}
+		c.full = out
+	}
+	sameWindow := func(x windows.Window) bool { return x.Key() == key }
+	sameApp := func(x windows.Window) bool { return x.PID == w.PID }
+	switch act {
+	case hotkey.ActClose:
+		if w.Windowless {
+			return
+		}
+		go windows.Close(w)
+		change(sameWindow, func(*windows.Window) bool { return false })
+	case hotkey.ActMinimize:
+		if w.Windowless {
+			return
+		}
+		go windows.ToggleMinimized(w)
+		change(sameWindow, func(x *windows.Window) bool { x.Minimized = !x.Minimized; return true })
+	case hotkey.ActQuit:
+		go windows.Quit(w)
+		change(sameApp, func(*windows.Window) bool { return false })
+	case hotkey.ActHide:
+		go windows.ToggleHidden(w)
+		change(sameApp, func(x *windows.Window) bool { x.AppHidden = !w.AppHidden; return true })
+	case hotkey.ActFullscreen:
+		if w.Windowless {
+			return
+		}
+		go windows.ToggleFullScreen(w)
+		change(sameWindow, func(x *windows.Window) bool { x.FullScreen = !x.FullScreen; return true })
+	default:
+		return
+	}
+	c.list = windows.Filter(c.full, c.query)
+	if len(c.full) == 0 {
+		c.machine.Reset()
+		c.end()
+		return
+	}
+	c.sel = min(c.sel, max(len(c.list)-1, 0))
+	c.lay = c.layout()
+	c.previewKey = 0
+	c.render()
+}
+
+func (c *Controller) indexOf(key uint64) int {
+	for i, w := range c.list {
+		if w.Key() == key {
+			return i
+		}
+	}
+	return -1
 }
 
 func (c *Controller) commit() {
@@ -286,34 +468,60 @@ func (c *Controller) commit() {
 		target = &c.list[c.sel]
 	}
 	c.end()
-	if target != nil {
-		windows.Focus(*target)
-		c.mru.Touch(target.ID)
+	if target == nil {
+		return
 	}
+	windows.Focus(*target)
+	c.mru.Touch(target.ID)
+	c.followCursor(*target)
 }
 
-func (c *Controller) clicked(id uint32) {
+// followCursor moves the mouse to the window switched to, as set.
+func (c *Controller) followCursor(w windows.Window) {
+	if w.Windowless || c.st.CursorFollow == config.CursorNever {
+		return
+	}
+	x, y := w.Bounds.Center()
+	if c.st.CursorFollow == config.CursorOtherScreen {
+		cur := mygo.Screen.CursorScreenPoint()
+		here := toRect(mygo.Screen.DisplayNearestPoint(cur).Bounds)
+		if here.Contains(x, y) {
+			return
+		}
+	}
+	windows.WarpCursor(x, y)
+}
+
+func (c *Controller) clicked(key uint64) {
 	if debug {
-		log.Printf("switcher: click on window %d (active %v)", id, c.active.Load())
+		log.Printf("switcher: click on window %#x (active %v)", key, c.active.Load())
 	}
 	if !c.active.Load() {
 		return
 	}
-	for i, w := range c.list {
-		if w.ID == id {
-			c.sel = i
-			c.machine.Reset()
-			c.commit()
-			return
-		}
+	if i := c.indexOf(key); i >= 0 {
+		c.sel = i
+		c.machine.Reset()
+		c.commit()
+	}
+}
+
+func (c *Controller) hovered(key uint64) {
+	if !c.active.Load() || !c.st.MouseHover {
+		return
+	}
+	if i := c.indexOf(key); i >= 0 {
+		c.selectIndex(i)
 	}
 }
 
 func (c *Controller) end() {
 	c.active.Store(false)
 	c.gen++
+	c.previewKey = 0
 	if c.shown {
 		c.panel.Hide()
+		c.preview.Hide()
 		c.shown = false
 	}
 }

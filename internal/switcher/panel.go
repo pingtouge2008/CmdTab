@@ -1,0 +1,219 @@
+package switcher
+
+import (
+	"image"
+
+	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+
+	"cmdtab/internal/windows"
+)
+
+// card is one window in the panel.
+type card struct {
+	win   windows.Window
+	icon  *ui.Bitmap
+	thumb *ui.Signal[*ui.Bitmap]
+}
+
+// cached keeps a bitmap with the image it was made from, so an unchanged
+// picture isn't uploaded again.
+type cached struct {
+	img *image.RGBA
+	bmp *ui.Bitmap
+}
+
+// Panel is the floating window showing the cards. Its methods may be
+// called from any goroutine.
+type Panel struct {
+	win      *mygo.Window
+	cards    *ui.Signal[[]*card]
+	lay      *ui.Signal[layout]
+	selected *ui.Signal[uint32]
+	query    *ui.Signal[string]
+	onClick  func(id uint32)
+
+	// Main thread only.
+	thumbs map[uint32]cached
+	icons  map[int32]cached
+}
+
+var (
+	cardBase = s.Of(s.Padding(cardPad), s.Gap(innerGap), s.Radius(10), s.Align(s.Center),
+		s.Hover(s.Background(s.Palette.SurfaceHover.Alpha(0.6))))
+	cardSelected = s.Of(s.Background(s.Palette.Accent.Alpha(0.45)), s.Hover(s.Background(s.Palette.Accent.Alpha(0.55))))
+	titleText    = s.Of(s.SingleLine(true), s.FontSize(12), s.Grow(1), s.Shrink(1))
+	smallIcon    = s.Of(s.Width(18), s.Height(18), s.NoShrink(true))
+	// The theme's muted gray vanishes on the HUD material: dim the text color instead.
+	badgeText = s.Of(s.FontSize(10), s.TextColor(s.Palette.Text), s.Opacity(0.6), s.NoShrink(true))
+	filterBar = s.Of(s.Direction(s.Horizontal), s.Height(headerH), s.Width(s.Fill), s.Align(s.Center),
+		s.Gap(8), s.PaddingX(outerPad+4), s.PaddingTop(10))
+	filterText = s.Of(s.FontSize(15), s.FontWeight(s.Medium), s.SingleLine(true), s.Grow(1), s.Shrink(1))
+	filterHint = s.Of(s.FontSize(11), s.TextColor(s.Palette.Text), s.Opacity(0.6), s.NoShrink(true))
+	emptyText  = s.Of(s.TextColor(s.Palette.Text), s.Opacity(0.7), s.FontSize(13))
+)
+
+var searchIcon = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>`))
+
+// NewPanel creates the hidden panel; onClick is called on the main thread
+// with the window the user clicked.
+func NewPanel(onClick func(id uint32)) *Panel {
+	p := &Panel{
+		cards:    ui.NewSignalFunc[[]*card](nil, func(a, b []*card) bool { return false }),
+		lay:      ui.NewSignal(layout{}),
+		selected: ui.NewSignal(uint32(0)),
+		query:    ui.NewSignal(""),
+		onClick:  onClick,
+		thumbs:   map[uint32]cached{},
+		icons:    map[int32]cached{},
+	}
+	p.win = mygo.NewWindow(mygo.WindowOptions{
+		Title:         "CmdTab",
+		Panel:         true,
+		Hidden:        true,
+		Frameless:     true,
+		Transparent:   true,
+		Vibrancy:      mygo.VibrancyHUD,
+		CornerRadius:  18,
+		Width:         400,
+		Height:        200,
+		DisableResize: true,
+		DisableFocus:  true,
+		AlwaysOnTop:   true,
+		Content:       ui.View(p.view),
+	})
+	return p
+}
+
+func (p *Panel) view() {
+	c := ui.Current()
+	vibrant := c.Vibrancy()
+	c.Root().Style(s.Dynamic(func() s.Attr {
+		if vibrant.Get() {
+			return s.Background(s.Transparent)
+		}
+		return s.Background(s.Palette.Background.Alpha(0.94))
+	}))
+	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+		ui.Show(func() bool { return p.query.Get() != "" }, func() {
+			ui.Row().Style(filterBar).Children(func() {
+				ui.Icon(searchIcon).Style(s.Width(16), s.Height(16), s.TextColor(s.Palette.Text), s.Opacity(0.8))
+				ui.Text(p.query).Style(filterText)
+				ui.Text("⌫ 删除").Style(filterHint)
+			})
+		})
+		ui.Dynamic(func() {
+			lay := p.lay.Get()
+			cards := p.cards.Get()
+			if len(cards) == 0 {
+				ui.Box().Style(s.Width(s.Fill), s.Grow(1), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+					ui.Text("没有匹配的窗口").Style(emptyText)
+				})
+				return
+			}
+			ui.Row().Style(s.Width(s.Fill), s.Grow(1), s.Wrap(true), s.Justify(s.Center),
+				s.AlignContent(s.Center), s.Gap(cardGap), s.Padding(outerPad)).Children(func() {
+				for _, cd := range cards {
+					p.card(cd, lay)
+				}
+			})
+		})
+	})
+}
+
+func (p *Panel) card(cd *card, lay layout) {
+	id := cd.win.ID
+	ui.Column().Style(cardBase, s.Width(cardW(lay.ThumbW)), s.Dynamic(func() s.Attr {
+		if p.selected.Get() == id {
+			return cardSelected
+		}
+		return s.Attr{}
+	})).OnClick(func() { p.onClick(id) }).Label(cd.win.AppName + " — " + cd.win.Label()).Children(func() {
+		ui.Box().Style(s.Width(lay.ThumbW), s.Height(lay.ThumbH), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+			ui.Show(func() bool { return cd.thumb.Get() != nil }, func() {
+				ui.Image(func() ui.ImageSource { return cd.thumb.Get() }).Fit(ui.Contain).
+					Style(s.Width(s.Fill), s.Height(s.Fill), s.Radius(4))
+			}, func() {
+				if cd.icon != nil {
+					side := min(lay.ThumbH*0.6, 96)
+					ui.Image(cd.icon).Style(s.Width(side), s.Height(side))
+				}
+			})
+		})
+		ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
+			if cd.icon != nil {
+				ui.Image(cd.icon).Style(smallIcon)
+			}
+			ui.Text(cd.win.Label()).Style(titleText)
+			switch {
+			case cd.win.Minimized:
+				ui.Text("最小化").Style(badgeText)
+			case cd.win.AppHidden:
+				ui.Text("已隐藏").Style(badgeText)
+			case !cd.win.OnCurrentSpace:
+				ui.Text("其他桌面").Style(badgeText)
+			}
+		})
+	})
+}
+
+func bitmap[K comparable](cache map[K]cached, key K, img *image.RGBA) *ui.Bitmap {
+	if img == nil {
+		return nil
+	}
+	if c, ok := cache[key]; ok && c.img == img {
+		return c.bmp
+	}
+	b := ui.NewBitmap(img)
+	cache[key] = cached{img, b}
+	return b
+}
+
+// Show fills the panel with ws, filtered by query, selects sel and shows it
+// centered in area.
+func (p *Panel) Show(ws []windows.Window, sel uint32, lay layout, area windows.Rect,
+	icons map[int32]*image.RGBA, thumbs map[uint32]*image.RGBA, query string) {
+	p.win.Update(func() {
+		cards := make([]*card, len(ws))
+		alive := map[uint32]bool{}
+		for i, w := range ws {
+			alive[w.ID] = true
+			cards[i] = &card{
+				win:   w,
+				icon:  bitmap(p.icons, w.PID, icons[w.PID]),
+				thumb: ui.NewSignal(bitmap(p.thumbs, w.ID, thumbs[w.ID])),
+			}
+		}
+		for id := range p.thumbs {
+			if !alive[id] {
+				delete(p.thumbs, id)
+			}
+		}
+		p.lay.Set(lay)
+		p.cards.Set(cards)
+		p.selected.Set(sel)
+		p.query.Set(query)
+	})
+	p.win.SetSize(lay.W, lay.H)
+	p.win.SetPosition(int(area.X)+(int(area.W)-lay.W)/2, int(area.Y)+(int(area.H)-lay.H)/2)
+	p.win.ShowInactive()
+}
+
+// Select highlights window id.
+func (p *Panel) Select(id uint32) { p.win.Update(func() { p.selected.Set(id) }) }
+
+// SetThumb shows a new picture of window id.
+func (p *Panel) SetThumb(id uint32, img *image.RGBA) {
+	p.win.Update(func() {
+		b := bitmap(p.thumbs, id, img)
+		for _, cd := range p.cards.Peek() {
+			if cd.win.ID == id {
+				cd.thumb.Set(b)
+			}
+		}
+	})
+}
+
+// Hide hides the panel.
+func (p *Panel) Hide() { p.win.Hide() }

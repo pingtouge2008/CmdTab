@@ -1,0 +1,92 @@
+// Package app wires CmdTab together: settings, permissions, the keyboard
+// tap, the switcher, the menu bar icon and the settings window.
+package app
+
+import (
+	"context"
+	"log"
+	"path/filepath"
+	"time"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/plugins/permissionflow"
+
+	"cmdtab/internal/config"
+	"cmdtab/internal/darwin"
+	"cmdtab/internal/hotkey"
+	"cmdtab/internal/switcher"
+)
+
+// App is the running application.
+type App struct {
+	settingsPath string
+	settings     config.Settings
+	machine      *hotkey.Machine
+	ctrl         *switcher.Controller
+	tray         *mygo.Tray
+	settingsWin  *mygo.Window
+	tapStarted   bool
+}
+
+// Start sets the app up; call it from App.WhenReady.
+func Start() *App {
+	mygo.App.SetActivationPolicy(mygo.ActivationPolicyAccessory)
+
+	a := &App{}
+	dir, err := mygo.App.Path(mygo.PathUserData)
+	if err != nil {
+		log.Print("settings dir: ", err)
+	}
+	a.settingsPath = filepath.Join(dir, "settings.json")
+	a.settings, err = config.Load(a.settingsPath)
+	if err != nil {
+		log.Print("settings: ", err)
+	}
+	hotkey.RefreshKeymap() // on the main thread, as WhenReady runs
+	a.machine = hotkey.NewMachine(hotkey.Config{CmdTab: a.settings.CmdTabEnabled, OptTab: a.settings.OptTabEnabled}, hotkey.Translate)
+	a.ctrl = switcher.New(a.machine, a.settings)
+	a.setUpTray()
+	go a.startTap()
+	return a
+}
+
+// startTap waits for the Accessibility permission, guiding the user to it,
+// then starts listening to the keyboard.
+func (a *App) startTap() {
+	if !darwin.AccessibilityTrusted() {
+		if _, err := permissionflow.Guide(context.Background(), permissionflow.Accessibility, permissionflow.GuideOptions{Name: "CmdTab"}); err != nil {
+			log.Print("accessibility guide: ", err)
+		}
+	}
+	for {
+		tap, err := hotkey.Start(a.machine)
+		if err == nil {
+			a.tapStarted = true
+			log.Print("cmdtab: listening for ⌘Tab and ⌥Tab")
+			go a.askScreenRecording()
+			a.ctrl.Run(tap.Events)
+			return
+		}
+		log.Print(err)
+		time.Sleep(2 * time.Second)
+	}
+}
+
+// askScreenRecording asks once for the permission thumbnails need; without
+// it the panel shows app icons.
+func (a *App) askScreenRecording() {
+	if darwin.ScreenCaptureAllowed() {
+		return
+	}
+	darwin.RequestScreenCapture()
+}
+
+// apply saves and applies new settings.
+func (a *App) apply(s config.Settings) {
+	s.Normalize()
+	a.settings = s
+	a.ctrl.SetSettings(s)
+	if err := config.Save(a.settingsPath, s); err != nil {
+		log.Print("saving settings: ", err)
+	}
+}

@@ -1,0 +1,43 @@
+# CLAUDE.md
+
+CmdTab is a macOS window switcher in pure Go (no cgo). ⌘Tab previews and switches between all windows; ⌥Tab between the front app's windows. The UI is [MyGo](https://github.com/egoist/mygo) native UI (`ui`/`style` packages, GPU drawn); system APIs are called through purego.
+
+## Commands
+
+MyGo needs Go ≥ 1.27.3. `go.mod` pins it and `GOTOOLCHAIN=auto` downloads it. This machine sets `GOSUMDB=off`, which blocks that download: prefix commands with `GOSUMDB=sum.golang.org`, or call the downloaded toolchain directly (`~/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.27.5.darwin-arm64/bin/go`).
+
+```bash
+CGO_ENABLED=0 go test ./...          # unit + headless UI tests (ui.NewTester)
+CGO_ENABLED=0 go vet ./...
+go tool mygo vet ./internal/switcher # MyGo's checks (signals read outside bindings…); one package at a time
+go tool mygo build                   # build/darwin-arm64/CmdTab.app + .dmg (ad-hoc signed)
+go tool mygo skills get maintenance  # MyGo's own guidance for agents, matching the pinned version
+go run ./cmd/probe                   # prints permissions + window list, saves a thumbnail to /tmp
+CMDTAB_DEBUG=1 build/darwin-arm64/CmdTab.app/Contents/MacOS/CmdTab  # logs every key event and switcher command
+```
+
+The MyGo source is at `go list -m -f '{{.Dir}}' github.com/egoist/mygo`; check APIs there (`go doc`), not from memory.
+
+## Layout
+
+- `internal/darwin`: thin purego bindings. CoreFoundation helpers (`cf.go`), CGWindowList/capture/event tap (`cg.go`), Accessibility (`ax.go`), SkyLight private API for Spaces and focusing (`skylight.go`), AppKit via `purego/objc` (`appkit.go`), keyboard layout via TIS/UCKeyTranslate (`keyboard.go`).
+- `internal/hotkey`: `machine.go` is the pure, unit-tested key state machine (which events to swallow, which commands to emit). `tap_darwin.go` runs the CGEventTap on its own locked OS thread.
+- `internal/windows`: enumeration and filtering (`list_darwin.go`), `Options.Keep`, MRU ordering, the typed-filter matcher (`filter.go`), thumbnail/icon cache.
+- `internal/switcher`: `Controller` (one goroutine owns the switch state; other goroutines `post` closures to it), `Panel` (MyGo view), `layout.go` (pure grid math).
+- `internal/app`: wiring, menu bar icon, settings window, permissions. `internal/config`: JSON settings.
+
+## Rules learned the hard way
+
+- AppKit calls off the main thread need an autorelease pool, and push/pop must happen on the same OS thread: `withPool` locks the thread. Don't call AppKit without it.
+- TIS (keyboard layout) APIs must run on the main thread: use `mygo.RunOnMain`.
+- The event tap callback must return fast and never block: it only runs the `Machine` and sends to a buffered channel.
+- MyGo: signals are set only on the main thread (`Window.Update`, `Context.Post`), elements are made only in views/`Show`/`For`/`Dynamic`. Keep `tt.Untracked()` empty in tests.
+- The theme's `TextMuted` color is nearly invisible on the HUD panel material: use `Palette.Text` with opacity.
+- Keep platform-free logic (machine, filter, layout, options, config) in files without build tags so it stays unit-testable.
+- Don't simulate keystrokes (CGEventPost) on the user's live desktop to test: they may be using it, and a stray click or key lands in their apps. Prefer unit tests and `ui.Tester` (`tt.Image()` renders a view to PNG).
+- AltTab may be installed and also bound to ⌘Tab; it competes for the shortcut.
+- Rebuilding changes the ad-hoc signature, so macOS may need Accessibility/Screen Recording granted again.
+
+## Conventions
+
+Comments and identifiers in English; user-facing UI text in Chinese. Commit messages end with the co-author line.

@@ -2,6 +2,7 @@ package switcher
 
 import (
 	"image"
+	"strings"
 
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
@@ -16,6 +17,7 @@ import (
 type card struct {
 	win     windows.Window
 	key     uint64
+	code    string // the quick jump code, "" for none
 	icon    *ui.Bitmap
 	thumb   *ui.Signal[*ui.Bitmap]
 	hovered *ui.Signal[bool]
@@ -65,7 +67,11 @@ var (
 	emptyText  = s.Of(s.TextColor(s.Palette.Text), s.Opacity(0.7), s.FontSize(13))
 	footer     = s.Of(s.Height(footerH), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.PaddingBottom(6))
 	footerText = s.Of(s.FontSize(10), s.TextColor(s.Palette.Text), s.Opacity(0.5), s.SingleLine(true))
-	actionBtn  = s.Of(s.Width(20), s.Height(20), s.Radius(10), s.Align(s.Center), s.Justify(s.Center),
+	codeBase   = s.Of(s.PaddingX(5), s.Height(18), s.Radius(5), s.Align(s.Center), s.Justify(s.Center),
+		s.FontSize(11), s.FontWeight(s.Bold), s.NoShrink(true),
+		s.Background(s.Palette.Background.Alpha(0.85)), s.TextColor(s.Palette.Text))
+	codeTyped = s.Of(s.Background(s.Palette.Accent), s.TextColor(s.Palette.AccentText))
+	actionBtn = s.Of(s.Width(20), s.Height(20), s.Radius(10), s.Align(s.Center), s.Justify(s.Center),
 		s.Background(s.Palette.Background.Alpha(0.85)), s.TextColor(s.Palette.Text),
 		s.Hover(s.Background(s.Palette.Accent), s.TextColor(s.Palette.AccentText)))
 )
@@ -145,12 +151,19 @@ func (p *Panel) view() {
 				})
 				return
 			}
-			ui.Row().Style(s.Width(s.Fill), s.Grow(1), s.Wrap(true), s.Justify(s.Center),
-				s.AlignContent(s.Center), s.Gap(cardGap), s.PaddingX(outerPad), s.PaddingTop(outerPad)).Children(func() {
-				for _, cd := range cards {
-					p.card(cd, lay, lk)
-				}
-			})
+			grid := func() {
+				ui.Row().Style(s.Width(s.Fill), s.Grow(1), s.Wrap(true), s.Justify(s.Center),
+					s.AlignContent(s.Center), s.Gap(cardGap), s.PaddingX(outerPad), s.PaddingY(outerPad/2)).Children(func() {
+					for _, cd := range cards {
+						p.card(cd, lay, lk)
+					}
+				})
+			}
+			if lay.Scroll {
+				ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1), s.Shrink(1), s.MarginTop(outerPad/2)).Children(grid)
+			} else {
+				ui.Box().Style(s.Width(s.Fill), s.Grow(1), s.PaddingTop(outerPad/2)).Children(grid)
+			}
 			ui.Box().Style(footer).Children(func() {
 				ui.Text(lk.Hints).Style(footerText)
 			})
@@ -169,6 +182,20 @@ func (p *Panel) actions(cd *card) {
 		button(minimizeIcon, "最小化", hotkey.ActMinimize)
 	}
 	button(quitIcon, "退出应用", hotkey.ActQuit)
+}
+
+// codeBadge shows the card's quick jump code, lit while what is typed
+// starts it.
+func (p *Panel) codeBadge(code string) {
+	if code == "" {
+		return
+	}
+	ui.Box().Style(codeBase, s.Dynamic(func() s.Attr {
+		if q := strings.ToLower(p.query.Get()); q != "" && strings.HasPrefix(code, q) {
+			return codeTyped
+		}
+		return s.Attr{}
+	})).Children(func() { ui.Text(code) })
 }
 
 func badge(w windows.Window) string {
@@ -204,14 +231,28 @@ func (p *Panel) card(cd *card, lay layout, lk look) {
 		}
 	}
 	label := cd.win.AppName + " — " + cd.win.Label()
+	var el ui.Element
+	// Keep the selection in view when the cards scroll; Watch also runs
+	// now, for the card selected as the panel opens.
+	if lay.Scroll {
+		ui.Watch(p.selected.Get, func(v, _ uint64) {
+			if v == key {
+				el.ScrollIntoView(ui.ScrollIntoViewOptions{NearestContainer: true})
+			}
+		})
+	}
 
 	if lk.Style == config.StyleTitles {
 		textW := lay.ThumbW - 18 - 8 - 2*cardPad
+		if cd.code != "" {
+			textW -= 30
+		}
 		if tag != "" {
 			textW -= 50
 		}
 		ui.Row().Style(rowBase, s.Width(cardW(lay.ThumbW)), selectedStyle).OnClick(func() { p.onClick(key) }).
-			OnHover(hover).Label(label).Children(func() {
+			OnHover(hover).Label(label).Ref(&el).Children(func() {
+			p.codeBadge(cd.code)
 			if cd.icon != nil {
 				ui.Image(cd.icon).Style(smallIcon)
 			} else {
@@ -231,7 +272,7 @@ func (p *Panel) card(cd *card, lay layout, lk look) {
 
 	icons := lk.Style == config.StyleAppIcons
 	ui.Column().Style(cardBase, s.Width(cardW(lay.ThumbW)), selectedStyle).OnClick(func() { p.onClick(key) }).
-		OnHover(hover).Label(label).Children(func() {
+		OnHover(hover).Label(label).Ref(&el).Children(func() {
 		ui.Box().Style(s.Width(lay.ThumbW), s.Height(lay.ThumbH), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
 			bigIcon := func() {
 				if cd.icon != nil {
@@ -249,6 +290,9 @@ func (p *Panel) card(cd *card, lay layout, lk look) {
 					ui.Image(func() ui.ImageSource { return cd.thumb.Get() }).Fit(ui.Contain).
 						Style(s.Width(s.Fill), s.Height(s.Fill), s.Radius(4))
 				}, bigIcon)
+			}
+			if cd.code != "" {
+				ui.Box().Style(s.Position(s.Absolute), s.Top(2), s.Left(2)).Children(func() { p.codeBadge(cd.code) })
 			}
 			ui.Show(func() bool { return cd.hovered.Get() }, func() {
 				ui.Row().Style(s.Position(s.Absolute), s.Top(2), s.Right(2), s.Gap(4)).Children(func() { p.actions(cd) })
@@ -289,8 +333,8 @@ func bitmap[K comparable](cache map[K]cached, key K, img *image.RGBA) *ui.Bitmap
 // Show fills the panel with ws, filtered by query, selects sel and shows it
 // centered in area. It returns where the panel is.
 func (p *Panel) Show(ws []windows.Window, sel uint64, lay layout, lk look, area windows.Rect,
-	icons map[int32]*image.RGBA, thumbs map[uint32]*image.RGBA, query string) windows.Rect {
-	p.win.Update(func() { p.fill(ws, sel, lay, lk, icons, thumbs, query) })
+	icons map[int32]*image.RGBA, thumbs map[uint32]*image.RGBA, codes map[uint64]string, query string) windows.Rect {
+	p.win.Update(func() { p.fill(ws, sel, lay, lk, icons, thumbs, codes, query) })
 	x, y := int(area.X)+(int(area.W)-lay.W)/2, int(area.Y)+(int(area.H)-lay.H)/2
 	p.win.SetSize(lay.W, lay.H)
 	p.win.SetPosition(x, y)
@@ -300,7 +344,7 @@ func (p *Panel) Show(ws []windows.Window, sel uint64, lay layout, lk look, area 
 
 // fill sets the panel's signals; main thread only.
 func (p *Panel) fill(ws []windows.Window, sel uint64, lay layout, lk look,
-	icons map[int32]*image.RGBA, thumbs map[uint32]*image.RGBA, query string) {
+	icons map[int32]*image.RGBA, thumbs map[uint32]*image.RGBA, codes map[uint64]string, query string) {
 	cards := make([]*card, len(ws))
 	alive := map[uint32]bool{}
 	for i, w := range ws {
@@ -312,6 +356,7 @@ func (p *Panel) fill(ws []windows.Window, sel uint64, lay layout, lk look,
 		cards[i] = &card{
 			win:     w,
 			key:     w.Key(),
+			code:    codes[w.Key()],
 			icon:    bitmap(p.icons, w.PID, icons[w.PID]),
 			thumb:   ui.NewSignal(thumb),
 			hovered: ui.NewSignal(false),

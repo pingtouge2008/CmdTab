@@ -7,7 +7,7 @@ import (
 )
 
 func TestLayoutSingleRow(t *testing.T) {
-	l := computeLayout(3, 200, thumbAR, windows.Rect{W: 1920, H: 1080}, false)
+	l := computeLayout(3, 200, thumbAR, windows.Rect{W: 1920, H: 1080}, false, 0)
 	if l.Cols != 3 || l.Rows != 1 || l.ThumbW != 200 {
 		t.Fatalf("layout = %+v", l)
 	}
@@ -19,7 +19,7 @@ func TestLayoutSingleRow(t *testing.T) {
 
 func TestLayoutWrapsAndShrinks(t *testing.T) {
 	area := windows.Rect{W: 1440, H: 900}
-	l := computeLayout(60, 220, thumbAR, area, true)
+	l := computeLayout(60, 220, thumbAR, area, true, 0)
 	if l.Rows < 2 {
 		t.Errorf("60 windows on one row: %+v", l)
 	}
@@ -44,29 +44,43 @@ func TestStep(t *testing.T) {
 
 func TestLayoutHeaderAndEmpty(t *testing.T) {
 	area := windows.Rect{W: 1920, H: 1080}
-	plain := computeLayout(2, 200, thumbAR, area, false)
-	withBar := computeLayout(2, 200, thumbAR, area, true)
+	plain := computeLayout(2, 200, thumbAR, area, false, 0)
+	withBar := computeLayout(2, 200, thumbAR, area, true, 0)
 	if withBar.H != plain.H+headerH {
 		t.Errorf("filter bar adds %d, want %d", withBar.H-plain.H, headerH)
 	}
-	if e := computeLayout(0, 200, thumbAR, area, true); e.W != emptyW || e.H <= headerH {
+	if e := computeLayout(0, 200, thumbAR, area, true, 0); e.W != emptyW || e.H <= headerH {
 		t.Errorf("empty layout = %+v", e)
 	}
 }
 
 func TestGridStep(t *testing.T) {
-	// 7 cards in 3 columns:
+	// 7 cards in 3 columns, the short last row centered:
 	//   0 1 2
 	//   3 4 5
-	//   6
+	//     6
 	cases := []struct{ sel, dir, want int }{
-		{1, 1, 4}, {4, 1, 6}, // into the short last row: its last card
-		{6, 1, 0}, {0, -1, 6}, {2, -1, 6}, {5, -1, 2},
+		{1, 1, 4}, {4, 1, 6}, {3, 1, 6}, {5, 1, 6},
+		{6, 1, 1}, {6, -1, 4}, {0, -1, 6}, {5, -1, 2},
 	}
 	for _, c := range cases {
 		if got := gridStep(c.sel, 7, 3, c.dir); got != c.want {
 			t.Errorf("gridStep(%d, 7, 3, %d) = %d, want %d", c.sel, c.dir, got, c.want)
 		}
+	}
+	// 12 cards in 8 columns: the last row's 4 cards sit under columns 2-5.
+	cases = []struct{ sel, dir, want int }{
+		{1, 1, 8}, {0, 1, 8}, {2, 1, 8}, {3, 1, 9}, {5, 1, 11}, {7, 1, 11},
+		{8, -1, 2}, {9, -1, 3}, {11, -1, 5}, {9, 1, 3},
+	}
+	for _, c := range cases {
+		if got := gridStep(c.sel, 12, 8, c.dir); got != c.want {
+			t.Errorf("gridStep(%d, 12, 8, %d) = %d, want %d", c.sel, c.dir, got, c.want)
+		}
+	}
+	// A half-column offset (3 cards under 8): ties go to the left card.
+	if got := gridStep(4, 11, 8, 1); got != 9 {
+		t.Errorf("gridStep(4, 11, 8, 1) = %d, want 9", got)
 	}
 	// One row: up and down act as previous and next.
 	if got := gridStep(0, 3, 5, 1); got != 1 {
@@ -74,5 +88,23 @@ func TestGridStep(t *testing.T) {
 	}
 	if got := gridStep(0, 3, 5, -1); got != 2 {
 		t.Errorf("one row up = %d, want 2", got)
+	}
+	// One column: up and down go through the list.
+	if got := gridStep(2, 5, 1, 1); got != 3 {
+		t.Errorf("one column down = %d, want 3", got)
+	}
+}
+
+func TestLayoutFixedColumnsScroll(t *testing.T) {
+	area := windows.Rect{W: 1920, H: 1000}
+	l := computeLayout(60, 300, 0, area, false, 1)
+	if l.Cols != 1 || l.Rows != 60 || !l.Scroll || l.H != 850 {
+		t.Errorf("one column of 60 = %+v", l)
+	}
+	if l := computeLayout(5, 300, 0, area, false, 3); l.Cols != 3 || l.Rows != 2 || l.Scroll {
+		t.Errorf("three columns of 5 = %+v", l)
+	}
+	if l := computeLayout(60, 300, 0, area, false, 0); l.Cols < 2 {
+		t.Errorf("adaptive titles use %d columns", l.Cols)
 	}
 }

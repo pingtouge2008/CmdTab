@@ -27,6 +27,9 @@ type layout struct {
 	Cols, Rows     int
 	W, H           int
 	Header         bool
+	// Scroll is set when the cards are taller than the panel can be: they
+	// scroll, following the selection.
+	Scroll bool
 }
 
 func cardW(thumbW float32) float32 { return thumbW + 2*cardPad }
@@ -39,9 +42,11 @@ func cardH(thumbH float32) float32 {
 
 // computeLayout fits n cards of pictures thumbW wide and ar times as high
 // (0 for cards without one) in the work area area, below the filter bar
-// when header is set and above the key hints, shrinking the pictures
-// while the cards don't fit.
-func computeLayout(n int, thumbW, ar float32, area windows.Rect, header bool) layout {
+// when header is set and above the key hints. With cols 0 it fills as
+// many columns as fit, shrinking the pictures while the cards are too
+// tall; with cols set it keeps that many columns (fewer when they are not
+// as wide or there are fewer cards), and cards too tall to fit scroll.
+func computeLayout(n int, thumbW, ar float32, area windows.Rect, header bool, cols int) layout {
 	maxW, maxH := float32(area.W)*0.92, float32(area.H)*0.85
 	l := layout{Header: header}
 	top := float32(footerH)
@@ -54,31 +59,41 @@ func computeLayout(n int, thumbW, ar float32, area windows.Rect, header bool) la
 		l.W, l.H = emptyW, int(top)+emptyH+2*outerPad
 		return l
 	}
+	var h float32
 	for {
 		l.ThumbW = thumbW
 		l.ThumbH = float32(math.Round(float64(thumbW * ar)))
 		cw, ch := cardW(l.ThumbW), cardH(l.ThumbH)
 		perRow := max(1, int((maxW-2*outerPad+cardGap)/(cw+cardGap)))
+		if cols > 0 {
+			perRow = min(perRow, cols)
+		}
 		l.Cols = max(1, min(n, perRow))
 		l.Rows = max(1, (n+l.Cols-1)/l.Cols)
-		h := top + float32(l.Rows)*ch + float32(l.Rows-1)*cardGap + 2*outerPad
+		h = top + float32(l.Rows)*ch + float32(l.Rows-1)*cardGap + 2*outerPad
 		w := float32(l.Cols)*cw + float32(l.Cols-1)*cardGap + 2*outerPad
 		if header {
 			w = max(w, emptyW) // room for the filter text
 		}
 		l.W, l.H = int(math.Ceil(float64(w))), int(math.Ceil(float64(h)))
-		if h <= maxH || thumbW <= minThumbW {
+		if h <= maxH || thumbW <= minThumbW || cols > 0 {
 			break
 		}
 		thumbW = max(minThumbW, thumbW*0.85)
 	}
-	l.H = min(l.H, int(maxH))
+	if h > maxH {
+		l.Scroll = true
+		l.H = int(maxH)
+	}
 	return l
 }
 
 // gridStep moves index sel of n cards laid out in cols columns a row up
-// (dir -1) or down (dir 1), wrapping around; on a single row it moves to
-// the previous or next card instead.
+// (dir -1) or down (dir 1), wrapping around, to the card of that row
+// nearest under or over it as the panel shows them: a short last row is
+// centered, so going down from the left of a full row lands on its first
+// card and from the right on its last. On a single row it moves to the
+// previous or next card instead.
 func gridStep(sel, n, cols, dir int) int {
 	if n == 0 {
 		return 0
@@ -88,9 +103,21 @@ func gridStep(sel, n, cols, dir int) int {
 	if rows == 1 {
 		return step(sel, n, dir)
 	}
-	r, c := sel/cols, sel%cols
-	r = ((r+dir)%rows + rows) % rows
-	return min(r*cols+c, n-1)
+	rowLen := func(r int) int { return min(cols, n-r*cols) }
+	// x is the card's center, in columns from the panel's left.
+	x := func(i int) float64 {
+		r := i / cols
+		return float64(cols-rowLen(r))/2 + float64(i%cols)
+	}
+	cur := x(sel)
+	r := ((sel/cols+dir)%rows + rows) % rows
+	best, bestD := r*cols, math.Inf(1)
+	for i := r * cols; i < r*cols+rowLen(r); i++ {
+		if d := math.Abs(x(i) - cur); d < bestD-1e-9 {
+			best, bestD = i, d
+		}
+	}
+	return best
 }
 
 // step moves index sel of n by by, wrapping around.

@@ -36,8 +36,9 @@ func fillPanel(p *Panel, style config.Style, hover bool, n int) {
 	icon := image.NewRGBA(image.Rect(0, 0, 8, 8))
 	w, ar := pictureSize(style, 160)
 	lk := look{Style: style, Titles: config.TitlesWindow, Truncation: config.TruncateEnd, MouseHover: hover, Hints: actionHints(hotkey.FlagCommand)}
-	p.fill(testWindows[:n], testWindows[1].Key(), computeLayout(n, w, ar, windows.Rect{W: 1200, H: 800}, false), lk,
-		map[int32]*image.RGBA{10: icon, 30: icon}, map[uint32]*image.RGBA{2: icon}, "")
+	p.fill(testWindows[:n], testWindows[1].Key(), computeLayout(n, w, ar, windows.Rect{W: 1200, H: 800}, false, 0), lk,
+		map[int32]*image.RGBA{10: icon, 30: icon}, map[uint32]*image.RGBA{2: icon},
+		assignCodes(testWindows[:n], []rune("123456789")), "")
 }
 
 func TestPanelViewShowsCardsAndClicks(t *testing.T) {
@@ -46,7 +47,7 @@ func TestPanelViewShowsCardsAndClicks(t *testing.T) {
 	tt := ui.NewTester(p.view, 900, 320)
 	fillPanel(p, config.StyleThumbnails, false, 3)
 	tt.Advance(1)
-	for _, want := range []string{"zsh", "访达", "最小化", "音乐", "无窗口", "⌃W 关闭"} {
+	for _, want := range []string{"zsh", "访达", "最小化", "音乐", "无窗口", "⌃W 关闭", "11", "12", "13"} {
 		if !tt.HasText(want) {
 			t.Errorf("missing %q in %q", want, tt.Texts())
 		}
@@ -133,4 +134,38 @@ func savePNG(t *testing.T, path string, img image.Image) {
 	}
 	defer f.Close()
 	png.Encode(f, img)
+}
+
+func TestPanelOneColumnScrollsToSelection(t *testing.T) {
+	var l panelLog
+	p := testPanel(&l)
+	var ws []windows.Window
+	for i := range 30 {
+		ws = append(ws, windows.Window{ID: uint32(i + 1), PID: 10, AppName: "App", Title: "窗口 " + string(rune('A'+i)), OnCurrentSpace: true})
+	}
+	w, ar := pictureSize(config.StyleTitles, 220)
+	lay := computeLayout(len(ws), w, ar, windows.Rect{W: 1200, H: 500}, false, 1)
+	if !lay.Scroll || lay.Cols != 1 {
+		t.Fatalf("layout = %+v", lay)
+	}
+	tt := ui.NewTester(p.view, float32(lay.W), float32(lay.H))
+	lk := look{Style: config.StyleTitles, Titles: config.TitlesWindow, Truncation: config.TruncateEnd, Hints: actionHints(hotkey.FlagCommand)}
+	p.fill(ws, ws[29].Key(), lay, lk, nil, nil, assignCodes(ws, []rune("123456789")), "")
+	tt.Advance(1)
+	tt.Frame()
+	r, ok := tt.Find("窗口 " + string(rune('A'+29)))
+	if !ok || r.Y < 0 || r.Y+r.H > float32(lay.H) {
+		t.Errorf("the selected last row is at %+v (shown %v), panel %d high", r, ok, lay.H)
+	}
+	p.selected.Set(ws[0].Key())
+	tt.Frame()
+	if r, ok := tt.Find("窗口 A"); !ok || r.Y < 0 {
+		t.Errorf("the first row is at %+v after selecting it", r)
+	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("signals read outside bindings at %v", u)
+	}
+	if os.Getenv("CMDTAB_SHOT") != "" {
+		savePNG(t, "/tmp/cmdtab-panel-scroll.png", tt.Image())
+	}
 }

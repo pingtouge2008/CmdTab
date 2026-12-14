@@ -56,6 +56,8 @@ type Controller struct {
 	panelRect  windows.Rect
 	scale      float64
 	previewKey uint64
+	keys       []rune            // the quick jump keys, nil when off
+	codes      map[uint64]string // the windows' quick jump codes
 }
 
 // New makes a controller; call it on the main thread once the app is ready.
@@ -241,6 +243,11 @@ func (c *Controller) open(ev hotkey.Event) {
 			c.sel = len(list) - 1
 		}
 	}
+	c.keys, c.codes = nil, nil
+	if st.QuickJump {
+		c.keys = config.QuickKeyRunes(st.QuickKeys)
+		c.codes = assignCodes(list, c.keys)
+	}
 	c.look = lookOf(st, HoldFlag(sc.Hold))
 	c.lay = c.layout()
 	c.shown = false
@@ -277,7 +284,11 @@ func (c *Controller) show(gen int) {
 
 func (c *Controller) layout() layout {
 	w, ar := pictureSize(c.st.Style, c.st.ThumbnailWidth)
-	return computeLayout(len(c.list), w, ar, c.area, c.query != "")
+	cols := 0
+	if c.st.Style == config.StyleTitles {
+		cols = c.st.ListColumns
+	}
+	return computeLayout(len(c.list), w, ar, c.area, c.query != "", cols)
 }
 
 // render shows the panel as the state is.
@@ -300,7 +311,7 @@ func (c *Controller) render() {
 		}
 	}
 	c.shown = true
-	c.panelRect = c.panel.Show(c.list, c.selectedKey(), c.lay, c.look, c.area, icons, thumbs, c.query)
+	c.panelRect = c.panel.Show(c.list, c.selectedKey(), c.lay, c.look, c.area, icons, thumbs, c.codes, c.query)
 	c.updatePreview()
 }
 
@@ -318,13 +329,26 @@ func (c *Controller) setQuery(q string) {
 		return
 	}
 	c.query = q
-	c.list = windows.Filter(c.full, q)
-	c.sel = 0 // the best match
+	c.list = c.filter()
+	c.sel = 0 // the best match: the window coded q, if any
 	if q == "" && len(c.list) > 1 {
 		c.sel = 1
 	}
+	if c.st.QuickJumpSwitch {
+		if _, ok := exactCode(c.list, c.codes, q); ok {
+			c.machine.Reset()
+			c.commit()
+			return
+		}
+	}
 	c.lay = c.layout()
 	c.render()
+}
+
+// filter returns the windows of the switch matching the query, those
+// coded by it first.
+func (c *Controller) filter() []windows.Window {
+	return filterWithCodes(c.full, c.codes, c.keys, c.query)
 }
 
 func (c *Controller) move(by int) {
@@ -438,7 +462,7 @@ func (c *Controller) action(key uint64, act rune) {
 	default:
 		return
 	}
-	c.list = windows.Filter(c.full, c.query)
+	c.list = c.filter()
 	if len(c.full) == 0 {
 		c.machine.Reset()
 		c.end()

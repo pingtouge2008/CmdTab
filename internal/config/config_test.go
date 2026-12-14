@@ -93,3 +93,18 @@ func TestAppMatches(t *testing.T) {
 		}
 	}
 }
+
+func TestQuickKeysAndColumns(t *testing.T) {
+	s := Defaults()
+	s.QuickKeys = " A s d a "
+	s.ListColumns = 9
+	s.Normalize()
+	if s.QuickKeys != "asd" || s.ListColumns != 4 {
+		t.Errorf("keys %q, columns %d", s.QuickKeys, s.ListColumns)
+	}
+	s.QuickKeys = "x"
+	s.Normalize()
+	if s.QuickKeys != DefaultQuickKeys {
+		t.Errorf("one key kept: %q", s.QuickKeys)
+	}
+}

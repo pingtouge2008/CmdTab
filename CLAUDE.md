@@ -13,6 +13,7 @@ go tool mygo vet ./internal/switcher # MyGo's checks (signals read outside bindi
 go tool mygo build                   # build/darwin-arm64/CmdTab.app + .dmg (ad-hoc signed)
 go tool mygo skills get maintenance  # MyGo's own guidance for agents, matching the pinned version
 go run ./cmd/probe                   # prints permissions + window list, saves a thumbnail to /tmp
+CMDTAB_MEMTEST=1 CMDTAB_DEBUG=1 build/darwin-arm64/CmdTab.app/Contents/MacOS/CmdTab  # opens/cancels the switcher 3 times, logs the footprint of each step (quit the installed CmdTab first; =titles-preview or =preview tries those)
 CMDTAB_DEBUG=1 build/darwin-arm64/CmdTab.app/Contents/MacOS/CmdTab  # logs every key event and switcher command
 ```
 
@@ -39,6 +40,8 @@ The MyGo source is at `go list -m -f '{{.Dir}}' github.com/egoist/mygo`; check A
 - Some symbols (⎋) are missing from the UI font and render as other glyphs: write "Esc".
 - AltTab may be installed and also bound to ⌘Tab; it competes for the shortcut.
 - Local builds sign with the self-signed "CmdTab Local Signing" identity in the login keychain (`mygo.json`), so the TCC grants survive rebuilds; CI and machines without it pass `-sign -` (ad hoc), whose grants break on every rebuild (`tccutil reset Accessibility dev.cmdtab.app`, then grant again).
+- Memory: windows are what costs. Each MyGo window keeps up to three frame buffers as large as itself (a big panel on a Retina display: ~19 MB each), and a hidden one keeps its last frame. So the panel's window is made on each Show (~20 ms, in place and already filled, so its first frame is the only one) and destroyed on Hide, and the full-size preview is a native NSPanel showing the CGImage as its layer contents (`darwin.Overlay`), not a MyGo window. `App.OnWindowAllClosed` must keep a listener, or closing the last window quits the app.
+- Pictures: bitmaps are made with `leanBitmap` (ReleasePixels: the GPU copy plus our image, no third copy); thumbnails and icons are dropped a second after the switch ends, then `ReleaseMemory` returns the free Go heap and malloc pages. `main` sets GOGC 30 and a 16 MB Go memory limit. Large pictures are taken at 1x: the system captures windows at their nominal resolution anyway.
 - Commits use the repo-local identity `pingtouge2008 <pingtouge2008@users.noreply.github.com>`; don't commit with the global one.
 
 ## Conventions

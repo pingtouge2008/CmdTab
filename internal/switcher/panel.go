@@ -2,7 +2,9 @@ package switcher
 
 import (
 	"image"
+	"log"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
@@ -108,11 +110,16 @@ func newPanel(onClick, onHover func(key uint64), onAction func(key uint64, act r
 	}
 }
 
-// NewPanel creates the hidden panel; the callbacks run on the main thread
-// with the key of the window the user clicked, pointed at or acted on.
+// NewPanel makes the panel, whose window comes when it first shows; the
+// callbacks run on the main thread with the key of the window the user
+// clicked, pointed at or acted on.
 func NewPanel(onClick, onHover func(key uint64), onAction func(key uint64, act rune)) *Panel {
-	p := newPanel(onClick, onHover, onAction)
-	p.win = mygo.NewWindow(mygo.WindowOptions{
+	return newPanel(onClick, onHover, onAction)
+}
+
+// newWindow makes the panel's window, hidden, at x, y and w x h.
+func (p *Panel) newWindow(x, y, w, h int) *mygo.Window {
+	return mygo.NewWindow(mygo.WindowOptions{
 		Title:         "CmdTab",
 		Panel:         true,
 		Hidden:        true,
@@ -120,14 +127,14 @@ func NewPanel(onClick, onHover func(key uint64), onAction func(key uint64, act r
 		Transparent:   true,
 		Vibrancy:      mygo.VibrancyHUD,
 		CornerRadius:  18,
-		Width:         400,
-		Height:        200,
+		Position:      &mygo.Point{X: x, Y: y},
+		Width:         w,
+		Height:        h,
 		DisableResize: true,
 		DisableFocus:  true,
 		AlwaysOnTop:   true,
 		Content:       ui.View(p.view),
 	})
-	return p
 }
 
 func (p *Panel) view() {
@@ -255,10 +262,10 @@ func (p *Panel) listAndPreview(cards []*card, lay layout, lk look) {
 // SetBig shows img as the large picture of window key, when it is the one
 // selected.
 func (p *Panel) SetBig(key uint64, img *image.RGBA) {
-	p.win.Update(func() {
+	p.update(func() {
 		var b *ui.Bitmap
 		if img != nil {
-			b = ui.NewBitmap(img)
+			b = leanBitmap(img)
 		}
 		p.bigKey.Set(key)
 		p.big.Set(b)
@@ -419,8 +426,17 @@ func bitmap[K comparable](cache map[K]cached, key K, img *image.RGBA) *ui.Bitmap
 	if c, ok := cache[key]; ok && c.img == img {
 		return c.bmp
 	}
-	b := ui.NewBitmap(img)
+	b := leanBitmap(img)
 	cache[key] = cached{img, b}
+	return b
+}
+
+// leanBitmap converts img for the GPU without keeping a CPU copy of its
+// pixels: the bitmap converts img again if it needs them, so img must stay
+// as it is. One copy fewer of each picture; main thread only.
+func leanBitmap(img *image.RGBA) *ui.Bitmap {
+	b := ui.NewBitmap(img)
+	b.ReleasePixels()
 	return b
 }
 
@@ -428,11 +444,24 @@ func bitmap[K comparable](cache map[K]cached, key K, img *image.RGBA) *ui.Bitmap
 // centered in area. It returns where the panel is.
 func (p *Panel) Show(ws []windows.Window, sel uint64, lay layout, lk look, area windows.Rect,
 	icons map[int32]*image.RGBA, thumbs map[uint32]*image.RGBA, codes map[uint64]string, query string) windows.Rect {
-	p.win.Update(func() { p.fill(ws, sel, lay, lk, icons, thumbs, codes, query) })
 	x, y := int(area.X)+(int(area.W)-lay.W)/2, int(area.Y)+(int(area.H)-lay.H)/2
-	p.win.SetSize(lay.W, lay.H)
-	p.win.SetPosition(x, y)
-	p.win.ShowInactive()
+	if p.win == nil {
+		// A new window, made in place and filled first, draws one frame
+		// as it shows: each frame drawn back to back costs a buffer as
+		// large as the panel.
+		t0 := time.Now()
+		mygo.RunOnMain(func() { p.fill(ws, sel, lay, lk, icons, thumbs, codes, query) })
+		p.win = p.newWindow(x, y, lay.W, lay.H)
+		p.win.ShowInactive()
+		if debug {
+			log.Printf("switcher: panel window made in %v", time.Since(t0))
+		}
+	} else {
+		p.win.Update(func() { p.fill(ws, sel, lay, lk, icons, thumbs, codes, query) })
+		p.win.SetSize(lay.W, lay.H)
+		p.win.SetPosition(x, y)
+		p.win.ShowInactive()
+	}
 	return windows.Rect{X: float64(x), Y: float64(y), W: float64(lay.W), H: float64(lay.H)}
 }
 
@@ -469,22 +498,51 @@ func (p *Panel) fill(ws []windows.Window, sel uint64, lay layout, lk look,
 }
 
 // Raise puts the panel in front of the other CmdTab windows.
-func (p *Panel) Raise() { p.win.ShowInactive() }
+func (p *Panel) Raise() {
+	if p.win != nil {
+		p.win.ShowInactive()
+	}
+}
+
+// update runs fn on the main thread when the window is there: without
+// it, the next Show sets everything.
+func (p *Panel) update(fn func()) {
+	if p.win != nil {
+		p.win.Update(fn)
+	}
+}
 
 // Select highlights window key.
-func (p *Panel) Select(key uint64) { p.win.Update(func() { p.selected.Set(key) }) }
+func (p *Panel) Select(key uint64) { p.update(func() { p.selected.Set(key) }) }
 
-// SetThumb shows a new picture of window id.
-func (p *Panel) SetThumb(id uint32, img *image.RGBA) {
-	p.win.Update(func() {
-		b := bitmap(p.thumbs, id, img)
+// SetThumbs shows new pictures of windows, by ID, in one frame.
+func (p *Panel) SetThumbs(imgs map[uint32]*image.RGBA) {
+	p.update(func() {
 		for _, cd := range p.cards.Peek() {
-			if !cd.win.Windowless && cd.win.ID == id {
-				cd.thumb.Set(b)
+			if img, ok := imgs[cd.win.ID]; ok && !cd.win.Windowless {
+				cd.thumb.Set(bitmap(p.thumbs, cd.win.ID, img))
 			}
 		}
 	})
 }
 
-// Hide hides the panel.
-func (p *Panel) Hide() { p.win.Hide() }
+// Hide closes the panel's window, letting go of all it holds for drawing:
+// its frames, each as large as the panel (some 20 MB for a large one on a
+// Retina display), and the GPU's copies of the pictures. The next Show
+// makes a new window, in some 20 ms.
+func (p *Panel) Hide() {
+	if p.win == nil {
+		return
+	}
+	win := p.win
+	p.win = nil
+	win.Hide()
+	win.Update(func() {
+		p.cards.Set(nil)
+		p.big.Set(nil)
+		p.bigKey.Set(0)
+		clear(p.thumbs)
+		clear(p.icons)
+	})
+	win.Destroy()
+}

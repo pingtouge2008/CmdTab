@@ -74,4 +74,5 @@ func init() {
 	initSkyLight()
 	initAppKit()
 	initKeyboard()
+	initOverlay()
 }

@@ -31,6 +31,9 @@ type App struct {
 // Start sets the app up; call it from App.WhenReady.
 func Start() *App {
 	mygo.App.SetActivationPolicy(mygo.ActivationPolicyAccessory)
+	// CmdTab lives in the menu bar: it keeps running with no window, as
+	// when the idle switcher closes its panel or the settings close.
+	mygo.App.OnWindowAllClosed(func() {})
 
 	a := &App{}
 	dir, err := mygo.App.Path(mygo.PathUserData)
@@ -64,6 +67,7 @@ func (a *App) startTap() {
 			a.tapStarted = true
 			log.Print("cmdtab: listening for ⌘Tab and ⌥Tab")
 			go a.askScreenRecording()
+			go a.memTest()
 			a.ctrl.Run(tap.Events)
 			return
 		}

@@ -5,6 +5,7 @@ package darwin
 import (
 	"image"
 	"math"
+	"runtime"
 	"sync"
 	"unsafe"
 
@@ -13,6 +14,9 @@ import (
 
 // CGRect matches CoreGraphics' CGRect (origin, size) on 64-bit.
 type CGRect struct{ X, Y, W, H float64 }
+
+// inf with null's other fields makes CGRectNull, for "the window's bounds".
+var inf = math.Inf(1)
 
 // CGPoint is a point in global display coordinates (origin top left).
 type CGPoint struct{ X, Y float64 }
@@ -193,7 +197,7 @@ func CaptureWindow(id uint32, maxW, maxH int) *image.RGBA {
 	if cgWindowListCreateImage == nil {
 		return nil
 	}
-	null := CGRect{X: math.Inf(1), Y: math.Inf(1)}
+	null := CGRect{X: inf, Y: inf}
 	img := cgWindowListCreateImage(null, WindowListOptionIncludingWindow, id,
 		windowImageBoundsIgnoreFraming|windowImageNominalResolution)
 	if img == 0 {
@@ -215,20 +219,19 @@ func ImageToRGBA(img CFRef, maxW, maxH int) *image.RGBA {
 		scale = min(1, float64(maxW)/float64(w), float64(maxH)/float64(h))
 	}
 	tw, th := max(1, int(float64(w)*scale)), max(1, int(float64(h)*scale))
-	ctx := cgBitmapContextCreate(nil, tw, th, 8, tw*4, deviceRGB,
+	// The context draws straight into the Go image: no buffer of its own
+	// to copy from. Go's heap doesn't move, and the context is gone before
+	// this returns.
+	out := image.NewRGBA(image.Rect(0, 0, tw, th))
+	ctx := cgBitmapContextCreate(unsafe.Pointer(&out.Pix[0]), tw, th, 8, tw*4, deviceRGB,
 		kCGImageAlphaPremultipliedLast|kCGBitmapByteOrder32Big)
 	if ctx == 0 {
 		return nil
 	}
-	defer cgContextRelease(ctx)
 	cgContextSetInterpolationQuality(ctx, kCGInterpolationHigh)
 	cgContextDrawImage(ctx, CGRect{W: float64(tw), H: float64(th)}, img)
-	data := cgBitmapContextGetData(ctx)
-	if data == nil {
-		return nil
-	}
-	out := image.NewRGBA(image.Rect(0, 0, tw, th))
-	copy(out.Pix, unsafe.Slice((*byte)(data), tw*th*4))
+	cgContextRelease(ctx)
+	runtime.KeepAlive(out)
 	return out
 }
 

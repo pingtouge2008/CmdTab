@@ -4,6 +4,7 @@ package main
 
 import (
 	"log"
+	"runtime/debug"
 
 	"github.com/egoist/mygo"
 
@@ -11,6 +12,12 @@ import (
 )
 
 func main() {
+	// A small heap: collect once it grows by a third, not double, and
+	// give memory back to the system as it nears 16 MB. The switcher's
+	// pictures come and go in bursts; the heap between them is a few MB,
+	// cheap to collect.
+	debug.SetGCPercent(30)
+	debug.SetMemoryLimit(16 << 20)
 	if !mygo.App.RequestSingleInstanceLock() {
 		return // the running CmdTab keeps going
 	}

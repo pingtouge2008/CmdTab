@@ -65,7 +65,9 @@ func (p *Pictures) Capture(ws []Window, done func(id uint32, img *image.RGBA)) {
 	p.mu.Unlock()
 	jobs := make(chan Window)
 	var wg sync.WaitGroup
-	for range 4 {
+	// Each capture holds a whole window's image while it scales it down:
+	// two at a time keep the peak low and are about as fast.
+	for range 2 {
 		wg.Go(func() {
 			for w := range jobs {
 				if w.Minimized || w.Windowless {
@@ -87,6 +89,15 @@ func (p *Pictures) Capture(ws []Window, done func(id uint32, img *image.RGBA)) {
 	}
 	close(jobs)
 	wg.Wait()
+}
+
+// Drop forgets the thumbnails and icons, once the switcher is idle: the
+// next switch takes new pictures anyway.
+func (p *Pictures) Drop() {
+	p.mu.Lock()
+	clear(p.thumbs)
+	clear(p.icons)
+	p.mu.Unlock()
 }
 
 // Retain drops the pictures of windows and apps not in ws.
@@ -122,4 +133,26 @@ func CaptureFull(w Window, maxW, maxH int) *image.RGBA {
 		return nil
 	}
 	return img
+}
+
+// ReleaseMemory gives the memory held free back to the system.
+func ReleaseMemory() { darwin.ReleaseMemory() }
+
+// Image is a picture the system took (a CGImage), to release with
+// ReleaseImage.
+type Image = uintptr
+
+// CaptureImage takes a picture of w as the system has it, 0 when it can't.
+func CaptureImage(w Window) Image {
+	if w.Windowless || w.Minimized || !darwin.CanCaptureWindows() {
+		return 0
+	}
+	return darwin.CaptureWindowImage(w.ID)
+}
+
+// ReleaseImage lets go of a picture CaptureImage took.
+func ReleaseImage(img Image) {
+	if img != 0 {
+		darwin.CGImageRelease(img)
+	}
 }

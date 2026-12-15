@@ -20,6 +20,10 @@ import (
 // debug logs every command (CMDTAB_DEBUG=1).
 var debug = os.Getenv("CMDTAB_DEBUG") != ""
 
+// retinaTest shows the panel on the display of the highest scale, for the
+// memory test (CMDTAB_MEMTEST_RETINA=1).
+var retinaTest = os.Getenv("CMDTAB_MEMTEST_RETINA") != ""
+
 func init() {
 	if debug {
 		log.SetFlags(log.LstdFlags | log.Lmicroseconds)
@@ -56,8 +60,11 @@ type Controller struct {
 	panelRect  windows.Rect
 	scale      float64
 	previewKey uint64
-	big        map[uint64]*image.RGBA // large pictures taken this switch
-	bigKey     uint64                 // the window the panel shows large
+	bigKey     uint64      // the window the panel shows large
+	bigImg     *image.RGBA // the large picture shown, of window bigImgKey
+	bigImgKey  uint64
+	bigBusy    bool                   // a large picture is being taken
+	thumbs     map[uint32]*image.RGBA // pictures taken, waiting to show
 	keys       []rune                 // the quick jump keys, nil when off
 	codes      map[uint64]string      // the windows' quick jump codes
 }
@@ -96,10 +103,14 @@ func (c *Controller) current() config.Settings {
 	return c.settings
 }
 
-func (c *Controller) post(fn func()) {
+// post has Run's goroutine run fn, unless it's flooded, and reports
+// whether it will.
+func (c *Controller) post(fn func()) bool {
 	select {
 	case c.internal <- fn:
+		return true
 	default:
+		return false
 	}
 }
 
@@ -186,6 +197,15 @@ func toRect(r mygo.Rectangle) windows.Rect {
 
 // display picks the display to show the panel on.
 func (c *Controller) display(screen config.Screen, focused uint32) mygo.Display {
+	if retinaTest {
+		var best mygo.Display
+		for _, d := range mygo.Screen.Displays() {
+			if d.ScaleFactor > best.ScaleFactor {
+				best = d
+			}
+		}
+		return best
+	}
 	switch screen {
 	case config.ScreenMain:
 		return mygo.Screen.PrimaryDisplay()
@@ -258,7 +278,16 @@ func (c *Controller) open(ev hotkey.Event) {
 		return
 	}
 
-	c.big, c.bigKey = map[uint64]*image.RGBA{}, 0
+	// The icons, for when the panel shows; the first switch after a trim
+	// renders them anew.
+	go func() {
+		for _, w := range list {
+			c.pics.Icon(w.PID)
+		}
+	}()
+
+	c.bigKey, c.bigImg, c.bigBusy = 0, nil, false
+	c.thumbs = nil
 	if st.Style == config.StyleThumbnails || st.Style == config.StyleTitlesPreview {
 		tw := float64(c.lay.ThumbW)
 		if st.Style == config.StyleTitlesPreview {
@@ -268,7 +297,7 @@ func (c *Controller) open(ev hotkey.Event) {
 		go c.pics.Capture(list, func(id uint32, img *image.RGBA) {
 			c.post(func() {
 				if c.gen == gen && c.shown {
-					c.panel.SetThumb(id, img)
+					c.newThumb(gen, id, img)
 				}
 			})
 		})
@@ -280,6 +309,29 @@ func (c *Controller) open(ev hotkey.Event) {
 	}
 	time.AfterFunc(delay, func() { c.post(func() { c.show(gen) }) })
 }
+
+// newThumb shows a picture just taken, with the others taken in the next
+// thumbBatch: one frame for them all, rather than one each. Frames drawn
+// back to back make the panel's window keep more buffers, each as large as
+// the panel.
+func (c *Controller) newThumb(gen int, id uint32, img *image.RGBA) {
+	if c.thumbs == nil {
+		c.thumbs = map[uint32]*image.RGBA{}
+		time.AfterFunc(thumbBatch, func() {
+			c.post(func() {
+				thumbs := c.thumbs
+				c.thumbs = nil
+				if c.gen == gen && c.shown {
+					c.panel.SetThumbs(thumbs)
+				}
+			})
+		})
+	}
+	c.thumbs[id] = img
+}
+
+// thumbBatch is how long new pictures wait for others to show with.
+const thumbBatch = 60 * time.Millisecond
 
 func (c *Controller) show(gen int) {
 	if gen != c.gen || !c.active.Load() || c.shown || len(c.list) == 0 {
@@ -304,7 +356,9 @@ func (c *Controller) layout() layout {
 func (c *Controller) render() {
 	if debug {
 		t0 := time.Now()
-		defer func() { log.Printf("switcher: render took %v", time.Since(t0)) }()
+		defer func() {
+			log.Printf("switcher: render took %v, panel %dx%d, thumbs %vx%v, scale %v", time.Since(t0), c.lay.W, c.lay.H, c.lay.ThumbW, c.lay.ThumbH, c.scale)
+		}()
 	}
 	icons := map[int32]*image.RGBA{}
 	thumbs := map[uint32]*image.RGBA{}
@@ -404,20 +458,24 @@ func (c *Controller) updatePreview() {
 		c.preview.Hide()
 		return
 	}
-	gen, scale := c.gen, c.scale
+	gen := c.gen
 	go func() {
-		img := windows.CaptureFull(w, int(w.Bounds.W*scale), int(w.Bounds.H*scale))
-		c.post(func() {
+		img := windows.CaptureImage(w)
+		posted := c.post(func() {
 			if c.gen != gen || c.previewKey != key || !c.active.Load() {
+				windows.ReleaseImage(img)
 				return
 			}
-			if img == nil {
+			if img == 0 {
 				c.preview.Hide()
 				return
 			}
 			c.preview.Show(img, w.Bounds)
 			c.panel.Raise()
 		})
+		if !posted {
+			windows.ReleaseImage(img)
+		}
 	}()
 }
 
@@ -433,25 +491,47 @@ func (c *Controller) updateBig() {
 		return
 	}
 	c.bigKey = key
-	if img, ok := c.big[key]; ok {
-		c.panel.SetBig(key, img)
+	if c.bigImg != nil && c.bigImgKey == key {
+		c.panel.SetBig(key, c.bigImg)
 		return
 	}
 	if w.Windowless || w.Minimized {
 		c.panel.SetBig(key, nil) // its thumbnail or icon shows
 		return
 	}
-	gen := c.gen
-	pw, ph := float64(c.lay.PreviewW)*c.scale, float64(c.lay.PreviewH)*c.scale
+	c.captureBig(w)
+}
+
+// captureBig takes the large picture of w, one at a time: each holds a
+// whole window's image while it scales it. Pressing on past windows while
+// one is taken skips them, and takes the window selected once it's done.
+// Only the picture shown is kept, some MB: going back takes it again.
+func (c *Controller) captureBig(w windows.Window) {
+	if c.bigBusy {
+		return
+	}
+	c.bigBusy = true
+	gen, key := c.gen, w.Key()
+	// At the box's size in points: the system pictures windows at their
+	// nominal resolution, so a Retina-sized one would only be scaled up,
+	// four times the memory for the same detail.
+	pw, ph := float64(c.lay.PreviewW), float64(c.lay.PreviewH)
 	go func() {
 		img := windows.CaptureFull(w, int(pw), int(ph))
 		c.post(func() {
 			if c.gen != gen {
+				return // end reset bigBusy
+			}
+			c.bigBusy = false
+			if c.bigKey == key {
+				c.bigImg, c.bigImgKey = img, key
+				c.panel.SetBig(key, img)
 				return
 			}
-			c.big[key] = img
-			if c.bigKey == key {
-				c.panel.SetBig(key, img)
+			// The selection moved on meanwhile.
+			if c.sel < len(c.list) && c.list[c.sel].Key() == c.bigKey {
+				c.bigKey = 0
+				c.updateBig()
 			}
 		})
 	}()
@@ -591,9 +671,31 @@ func (c *Controller) end() {
 	c.active.Store(false)
 	c.gen++
 	c.previewKey, c.bigKey = 0, 0
+	c.bigImg, c.bigBusy = nil, false
 	if c.shown {
 		c.panel.Hide()
 		c.preview.Hide()
 		c.shown = false
 	}
+	gen := c.gen
+	time.AfterFunc(trimAfter, func() {
+		c.post(func() {
+			if c.gen == gen && !c.active.Load() {
+				c.trim()
+			}
+		})
+	})
 }
+
+// trimAfter is how long the switcher stays idle before it lets go of the
+// pictures it keeps for the next switch.
+const trimAfter = time.Second
+
+// trim lets go of the pictures, and gives the memory back to the system.
+func (c *Controller) trim() {
+	c.pics.Drop()
+	go windows.ReleaseMemory()
+}
+
+// Simulate handles ev as if the keyboard had sent it, for the memory test.
+func (c *Controller) Simulate(ev hotkey.Event) { c.post(func() { c.handle(ev) }) }

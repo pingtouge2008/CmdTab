@@ -56,8 +56,10 @@ type Controller struct {
 	panelRect  windows.Rect
 	scale      float64
 	previewKey uint64
-	keys       []rune            // the quick jump keys, nil when off
-	codes      map[uint64]string // the windows' quick jump codes
+	big        map[uint64]*image.RGBA // large pictures taken this switch
+	bigKey     uint64                 // the window the panel shows large
+	keys       []rune                 // the quick jump keys, nil when off
+	codes      map[uint64]string      // the windows' quick jump codes
 }
 
 // New makes a controller; call it on the main thread once the app is ready.
@@ -248,16 +250,20 @@ func (c *Controller) open(ev hotkey.Event) {
 		c.keys = config.QuickKeyRunes(st.QuickKeys)
 		c.codes = assignCodes(list, c.keys)
 	}
-	c.look = lookOf(st, HoldFlag(sc.Hold))
+	c.look = lookOf(st)
 	c.lay = c.layout()
 	c.shown = false
-	c.previewKey = 0
+	c.previewKey, c.bigKey = 0, 0
 	if len(list) == 0 {
 		return
 	}
 
-	if st.Style == config.StyleThumbnails {
+	c.big, c.bigKey = map[uint64]*image.RGBA{}, 0
+	if st.Style == config.StyleThumbnails || st.Style == config.StyleTitlesPreview {
 		tw := float64(c.lay.ThumbW)
+		if st.Style == config.StyleTitlesPreview {
+			tw = 240 // a stand-in until the large picture comes
+		}
 		c.pics.SetSize(int(tw*c.scale), int(tw*thumbAR*c.scale))
 		go c.pics.Capture(list, func(id uint32, img *image.RGBA) {
 			c.post(func() {
@@ -283,6 +289,9 @@ func (c *Controller) show(gen int) {
 }
 
 func (c *Controller) layout() layout {
+	if c.st.Style == config.StyleTitlesPreview {
+		return computePreviewLayout(len(c.list), c.area, c.query != "")
+	}
 	w, ar := pictureSize(c.st.Style, c.st.ThumbnailWidth)
 	cols := 0
 	if c.st.Style == config.StyleTitles {
@@ -313,6 +322,7 @@ func (c *Controller) render() {
 	c.shown = true
 	c.panelRect = c.panel.Show(c.list, c.selectedKey(), c.lay, c.look, c.area, icons, thumbs, c.codes, c.query)
 	c.updatePreview()
+	c.updateBig()
 }
 
 func (c *Controller) selectedKey() uint64 {
@@ -348,7 +358,8 @@ func (c *Controller) setQuery(q string) {
 // filter returns the windows of the switch matching the query, those
 // coded by it first.
 func (c *Controller) filter() []windows.Window {
-	return filterWithCodes(c.full, c.codes, c.keys, c.query)
+	return filterWithCodes(c.full, c.codes, c.keys, c.query,
+		windows.FilterOptions{Pinyin: c.st.PinyinSearch, PinyinFuzzy: c.st.PinyinFuzzy})
 }
 
 func (c *Controller) move(by int) {
@@ -373,6 +384,7 @@ func (c *Controller) selectIndex(i int) {
 	if c.shown {
 		c.panel.Select(c.list[c.sel].Key())
 		c.updatePreview()
+		c.updateBig()
 	}
 }
 
@@ -405,6 +417,42 @@ func (c *Controller) updatePreview() {
 			}
 			c.preview.Show(img, w.Bounds)
 			c.panel.Raise()
+		})
+	}()
+}
+
+// updateBig shows the selected window large beside the list, in the titles
+// and preview style, taking its picture the first time.
+func (c *Controller) updateBig() {
+	if c.st.Style != config.StyleTitlesPreview || !c.shown || c.sel >= len(c.list) {
+		return
+	}
+	w := c.list[c.sel]
+	key := w.Key()
+	if key == c.bigKey {
+		return
+	}
+	c.bigKey = key
+	if img, ok := c.big[key]; ok {
+		c.panel.SetBig(key, img)
+		return
+	}
+	if w.Windowless || w.Minimized {
+		c.panel.SetBig(key, nil) // its thumbnail or icon shows
+		return
+	}
+	gen := c.gen
+	pw, ph := float64(c.lay.PreviewW)*c.scale, float64(c.lay.PreviewH)*c.scale
+	go func() {
+		img := windows.CaptureFull(w, int(pw), int(ph))
+		c.post(func() {
+			if c.gen != gen {
+				return
+			}
+			c.big[key] = img
+			if c.bigKey == key {
+				c.panel.SetBig(key, img)
+			}
 		})
 	}()
 }
@@ -470,7 +518,7 @@ func (c *Controller) action(key uint64, act rune) {
 	}
 	c.sel = min(c.sel, max(len(c.list)-1, 0))
 	c.lay = c.layout()
-	c.previewKey = 0
+	c.previewKey, c.bigKey = 0, 0
 	c.render()
 }
 
@@ -542,7 +590,7 @@ func (c *Controller) hovered(key uint64) {
 func (c *Controller) end() {
 	c.active.Store(false)
 	c.gen++
-	c.previewKey = 0
+	c.previewKey, c.bigKey = 0, 0
 	if c.shown {
 		c.panel.Hide()
 		c.preview.Hide()

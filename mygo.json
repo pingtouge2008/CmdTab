@@ -5,6 +5,9 @@
   "out": "build",
   "macos": {
     "minimumSystemVersion": "13.0",
-    "infoPlist": { "LSUIElement": true }
+    "infoPlist": {
+      "LSUIElement": true
+    },
+    "signingIdentity": "CmdTab Local Signing"
   }
 }

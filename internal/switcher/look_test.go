@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	"cmdtab/internal/config"
-	"cmdtab/internal/hotkey"
 )
 
 func TestTruncate(t *testing.T) {
@@ -30,11 +29,8 @@ func TestTruncate(t *testing.T) {
 }
 
 func TestActionHintsAndPictureSize(t *testing.T) {
-	if h := actionHints(hotkey.FlagCommand); !strings.Contains(h, "⌃W 关闭") {
-		t.Errorf("hints for ⌘ = %q", h)
-	}
-	if h := actionHints(hotkey.FlagControl); !strings.Contains(h, "⌥Q 退出") {
-		t.Errorf("hints for ⌃ = %q", h)
+	if h := actionHints(); !strings.Contains(h, "F1 关闭") || !strings.Contains(h, "F5 退出") {
+		t.Errorf("hints = %q", h)
 	}
 	if _, ar := pictureSize(config.StyleTitles, 220); ar != 0 {
 		t.Error("titles have no picture")

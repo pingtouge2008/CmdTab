@@ -21,8 +21,8 @@ The MyGo source is at `go list -m -f '{{.Dir}}' github.com/egoist/mygo`; check A
 ## Layout
 
 - `internal/darwin`: thin purego bindings. CoreFoundation helpers (`cf.go`), CGWindowList/capture/event tap (`cg.go`), Accessibility (`ax.go`), SkyLight private API for Spaces and focusing (`skylight.go`), AppKit via `purego/objc` (`appkit.go`), keyboard layout via TIS/UCKeyTranslate (`keyboard.go`).
-- `internal/hotkey`: `machine.go` is the pure, unit-tested key state machine (which events to swallow, which commands to emit). Shortcuts are `Binding`s (hold flag + next key + keep-open); window actions are letters pressed with `ActionModifier(hold)` (⌃, or ⌥ when ⌃ is the hold key), since plain letters filter. `tap_darwin.go` runs the CGEventTap on its own locked OS thread.
-- `internal/windows`: enumeration and filtering (`list_darwin.go`), `Options.Keep`, MRU ordering, the typed-filter matcher (`filter.go`), thumbnail/icon cache.
+- `internal/hotkey`: `machine.go` is the pure, unit-tested key state machine (which events to swallow, which commands to emit). Shortcuts are `Binding`s (a set of modifier flags + a key code + keep-open; releasing any held modifier commits; ⇧ reverses unless it is part of the shortcut). Window actions are F1–F5 (`ActionKeys`), with ⌃+letter as a fallback, since plain letters filter. `Record` takes the next modifier+key from the event tap for the settings' shortcut recorder: MyGo's ShortcutRecorder can't see ⌘Tab, which macOS keeps from apps. `tap_darwin.go` runs the CGEventTap on its own locked OS thread.
+- `internal/windows`: enumeration and filtering (`list_darwin.go`), `Options.Keep`, MRU ordering, the typed-filter matcher (`filter.go`, `FilterWith` adds pinyin via `pinyin.go` and github.com/mozillazg/go-pinyin), thumbnail/icon cache.
 - `internal/switcher`: `Controller` (one goroutine owns the switch state; other goroutines `post` closures to it), `Panel` (MyGo view; cards are keyed by `Window.Key()` because windowless-app entries have ID 0), `Preview` (full-size preview window), `layout.go` (pure grid math), `look.go` (styles, truncation, hints), `bindings.go` (settings → key machine, ignore rules), `codes.go` (two-key quick jump codes, code-aware filter). `gridStep` moves Up/Down to the nearest card by visual position, since the panel centers a short last row.
 - `internal/app`: wiring, menu bar icon, permissions; the settings window is `settings.go` (signals model, `read()`) plus `settings_view.go` (sidebar pages of grouped rows; tests switch pages with `m.showPage`). `internal/config`: JSON settings; `Normalize` migrates the 0.1 fields (`cmdTabEnabled`…) into `Shortcuts` and clamps enums.
 
@@ -38,7 +38,8 @@ The MyGo source is at `go list -m -f '{{.Dir}}' github.com/egoist/mygo`; check A
 - MyGo and CoreGraphics share screen coordinates (points, top left of the main display), so CG mouse locations compare directly with panel positions.
 - Some symbols (⎋) are missing from the UI font and render as other glyphs: write "Esc".
 - AltTab may be installed and also bound to ⌘Tab; it competes for the shortcut.
-- Rebuilding changes the ad-hoc signature, so macOS may need Accessibility/Screen Recording granted again.
+- Local builds sign with the self-signed "CmdTab Local Signing" identity in the login keychain (`mygo.json`), so the TCC grants survive rebuilds; CI and machines without it pass `-sign -` (ad hoc), whose grants break on every rebuild (`tccutil reset Accessibility dev.cmdtab.app`, then grant again).
+- Commits use the repo-local identity `pingtouge2008 <pingtouge2008@users.noreply.github.com>`; don't commit with the global one.
 
 ## Conventions
 

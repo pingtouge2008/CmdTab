@@ -3,6 +3,7 @@ package app
 import (
 	"image/png"
 	"os"
+	"slices"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -41,10 +42,39 @@ func TestSettingsViewSavesChanges(t *testing.T) {
 	if last().Shortcuts[1].AllSpaces {
 		t.Error("toggling shortcut 2's Spaces did not save")
 	}
-	m.shortcuts[1].hold.Set(string(config.HoldControl))
+	// Record shortcut 2 again: ⌃⇧J.
+	var pending func([]config.Mod, int, string)
+	m.env.record = func(done func([]config.Mod, int, string)) { pending = done }
+	if err := tt.Click("录制快捷键 2"); err != nil {
+		t.Fatal(err)
+	}
+	if pending == nil || !tt.HasText("请按下组合键…（至少含 ⌘ ⌥ ⌃ 之一，Esc 取消）") {
+		t.Fatalf("recording did not start: %q", tt.Texts())
+	}
+	pending([]config.Mod{config.ModControl, config.ModShift}, 38, "J")
 	tt.Advance(1)
-	if last().Shortcuts[1].Hold != config.HoldControl || !tt.HasText("⌃") {
-		t.Errorf("hold not saved or shown: %+v", last().Shortcuts[1])
+	sc := last().Shortcuts[1]
+	if !slices.Equal(sc.Mods, []config.Mod{config.ModControl, config.ModShift}) || sc.Key != 38 || sc.KeyName != "J" || !tt.HasText("J") {
+		t.Errorf("recorded shortcut = %+v", sc)
+	}
+
+	// Add a third, which starts recording; cancel it, then delete it.
+	if err := tt.Click("＋ 添加快捷键"); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(last().Shortcuts); n != 3 || last().Shortcuts[2].Ready() {
+		t.Fatalf("after adding: %d shortcuts, third %+v", n, last().Shortcuts[2])
+	}
+	pending(nil, -1, "")
+	tt.Advance(1)
+	if !tt.HasText("未设置") {
+		t.Errorf("an unrecorded shortcut shows no 未设置: %q", tt.Texts())
+	}
+	if err := tt.Click("删除快捷键 3"); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(last().Shortcuts); n != 2 {
+		t.Errorf("after deleting: %d shortcuts", n)
 	}
 
 	// Windows.
@@ -60,6 +90,19 @@ func TestSettingsViewSavesChanges(t *testing.T) {
 	tt.Advance(1)
 	if ex := last().ExcludedApps; len(ex) != 2 || ex[1] != "com.apple.Terminal" {
 		t.Errorf("ExcludedApps = %q", ex)
+	}
+
+	if err := tt.Click("模糊音"); err != nil {
+		t.Fatal(err)
+	}
+	if !last().PinyinSearch || !last().PinyinFuzzy {
+		t.Errorf("pinyin = %v, fuzzy = %v", last().PinyinSearch, last().PinyinFuzzy)
+	}
+	if err := tt.Click("拼音搜索"); err != nil {
+		t.Fatal(err)
+	}
+	if last().PinyinSearch || tt.HasText("模糊音") {
+		t.Error("turning pinyin off kept it or its fuzzy row")
 	}
 
 	// Appearance: the columns show with the titles style only.

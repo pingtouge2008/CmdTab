@@ -6,11 +6,22 @@ import (
 	"unicode"
 )
 
+// FilterOptions turn on pinyin matching of Chinese titles and names.
+type FilterOptions struct {
+	Pinyin bool
+	// PinyinFuzzy also takes z for zh, n for l, an for ang, and the like.
+	PinyinFuzzy bool
+}
+
 // Filter returns the windows of ws that match query, best matches first and
 // otherwise in their order. Each space-separated word of query must match
 // the window's title, app name or bundle ID, ignoring case: as a prefix of
 // a word, anywhere, or as letters in order ("gld" matches "GoLand").
-func Filter(ws []Window, query string) []Window {
+func Filter(ws []Window, query string) []Window { return FilterWith(ws, query, FilterOptions{}) }
+
+// FilterWith filters as Filter does, also matching Chinese characters by
+// their pinyin when o says so: "zd" or "zhongduan" finds 终端.
+func FilterWith(ws []Window, query string, o FilterOptions) []Window {
 	words := strings.Fields(strings.ToLower(query))
 	if len(words) == 0 {
 		return ws
@@ -27,6 +38,9 @@ func Filter(ws []Window, query string) []Window {
 		total := 0
 		for _, word := range words {
 			s := matchScore(app, title, hay, word)
+			if s < 0 && o.Pinyin {
+				s = pinyinScore(pinyinOf(w.AppName), pinyinOf(w.Title), word, o.PinyinFuzzy)
+			}
 			if s < 0 {
 				total = -1
 				break

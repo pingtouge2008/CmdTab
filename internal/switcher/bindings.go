@@ -5,40 +5,60 @@ import (
 	"cmdtab/internal/hotkey"
 )
 
-// HoldFlag is the event flag of a hold modifier.
-func HoldFlag(h config.Hold) uint64 {
-	switch h {
-	case config.HoldOption:
-		return hotkey.FlagOption
-	case config.HoldControl:
-		return hotkey.FlagControl
+// ModFlags turns a shortcut's modifiers into event flags.
+func ModFlags(mods []config.Mod) uint64 {
+	var f uint64
+	for _, m := range mods {
+		switch m {
+		case config.ModCommand:
+			f |= hotkey.FlagCommand
+		case config.ModOption:
+			f |= hotkey.FlagOption
+		case config.ModControl:
+			f |= hotkey.FlagControl
+		case config.ModShift:
+			f |= hotkey.FlagShift
+		}
 	}
-	return hotkey.FlagCommand
+	return f
 }
 
-// Bindings turns the settings' shortcuts into the key machine's.
+// FlagMods turns event flags into a shortcut's modifiers, in ⌃⌥⇧⌘ order.
+func FlagMods(flags uint64) []config.Mod {
+	var mods []config.Mod
+	for _, m := range config.ModOrder {
+		if flags&ModFlags([]config.Mod{m}) != 0 {
+			mods = append(mods, m)
+		}
+	}
+	return mods
+}
+
+// ShortcutText writes a shortcut as key caps would: "⌘ Tab".
+func ShortcutText(sc config.Shortcut) string {
+	if !sc.Ready() {
+		return "未设置"
+	}
+	return hotkey.ModSymbols(ModFlags(sc.Mods)) + " " + sc.KeyName
+}
+
+// Bindings turns the settings' shortcuts into the key machine's. One not
+// recorded yet, or the same keys as one before it, is off.
 func Bindings(st config.Settings) hotkey.Config {
 	var cfg hotkey.Config
-	for _, sc := range st.Shortcuts {
-		next := hotkey.KeyTab
-		if sc.Next == config.NextGrave {
-			next = hotkey.KeyGrave
-		}
-		cfg.Shortcuts = append(cfg.Shortcuts, hotkey.Binding{
-			Enabled:  sc.Enabled,
-			Hold:     HoldFlag(sc.Hold),
-			Next:     next,
+	for i, sc := range st.Shortcuts {
+		b := hotkey.Binding{
+			Enabled:  sc.Enabled && sc.Ready(),
+			Hold:     ModFlags(sc.Mods),
+			Next:     sc.Key,
 			KeepOpen: sc.OnRelease == config.ReleaseKeepOpen,
-		})
-	}
-	// Two shortcuts on the same keys: the first wins.
-	for i := range cfg.Shortcuts {
-		for j := range i {
-			a, b := cfg.Shortcuts[j], &cfg.Shortcuts[i]
-			if a.Enabled && b.Enabled && a.Hold == b.Hold && a.Next == b.Next {
+		}
+		for _, a := range cfg.Shortcuts[:i] {
+			if a.Enabled && a.Hold == b.Hold && a.Next == b.Next {
 				b.Enabled = false
 			}
 		}
+		cfg.Shortcuts = append(cfg.Shortcuts, b)
 	}
 	return cfg
 }

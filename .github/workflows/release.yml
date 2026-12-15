@@ -27,9 +27,10 @@ jobs:
           go test ./internal/config ./internal/hotkey ./internal/windows
 
       # One disk image for Apple silicon and Intel, versioned from the tag
-      # (mygo drops the leading v): cmdtab-0.2.0.dmg. Ad hoc signed.
+      # (mygo drops the leading v): cmdtab-0.2.0.dmg. Ad hoc signed: the
+      # local signing identity of mygo.json is on the developer's Mac only.
       - name: Build
-        run: go tool mygo build -platform darwin/universal -version "${GITHUB_REF_NAME}"
+        run: go tool mygo build -platform darwin/universal -version "${GITHUB_REF_NAME}" -sign -
 
       - uses: softprops/action-gh-release@v2
         with:

@@ -1,6 +1,9 @@
 package windows
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
 func TestFilter(t *testing.T) {
 	ws := []Window{
@@ -46,5 +49,48 @@ func TestFilterRanksAppPrefixFirst(t *testing.T) {
 	}
 	if got := ids(Filter(ws, "term")); got[0] != 2 {
 		t.Errorf("order = %v, want the Terminal app first", got)
+	}
+}
+
+func TestFilterPinyin(t *testing.T) {
+	ws := []Window{
+		{ID: 1, AppName: "终端", Title: "zsh"},
+		{ID: 2, AppName: "访达", Title: "下载"},
+		{ID: 3, AppName: "Safari", Title: "苹果中国 - 官网"},
+		{ID: 4, AppName: "微信", Title: "聊天"},
+	}
+	py := FilterOptions{Pinyin: true}
+	got := func(q string, o FilterOptions) []uint32 {
+		var out []uint32
+		for _, w := range FilterWith(ws, q, o) {
+			out = append(out, w.ID)
+		}
+		return out
+	}
+	for q, want := range map[string][]uint32{
+		"z":         {1, 2, 3}, // zsh and zhongduan first; xiazai, pingguozhongguo contain z
+		"zd":        {1},
+		"zhongduan": {1},
+		"fd":        {2},
+		"xz":        {2},
+		"pgzg":      {3},
+		"gw":        {3},
+	} {
+		if g := got(q, py); !slices.Equal(g, want) {
+			t.Errorf("%q = %v, want %v", q, g, want)
+		}
+	}
+	if g := got("zd", FilterOptions{}); len(g) != 0 {
+		t.Errorf("pinyin off still matches: %v", g)
+	}
+	// Fuzzy: "nt" finds 聊天 (liao tian) only with fuzzy sounds.
+	if g := got("niaotian", py); len(g) != 0 {
+		t.Errorf("niaotian without fuzzy = %v", g)
+	}
+	if g := got("niaotian", FilterOptions{Pinyin: true, PinyinFuzzy: true}); !slices.Equal(g, []uint32{4}) {
+		t.Errorf("niaotian fuzzy = %v", g)
+	}
+	if g := got("zongduan", FilterOptions{Pinyin: true, PinyinFuzzy: true}); !slices.Equal(g, []uint32{1}) {
+		t.Errorf("zongduan fuzzy = %v", g)
 	}
 }

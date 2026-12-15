@@ -42,10 +42,10 @@ func isCodePrefix(q string, keys []rune) bool {
 // filterWithCodes filters full by q as windows.Filter does, putting first
 // the windows whose code starts with q: typing 11 selects the window coded
 // 11 and still lists those whose title holds "11".
-func filterWithCodes(full []windows.Window, codes map[uint64]string, keys []rune, q string) []windows.Window {
+func filterWithCodes(full []windows.Window, codes map[uint64]string, keys []rune, q string, o windows.FilterOptions) []windows.Window {
 	lq := strings.ToLower(q)
 	if !isCodePrefix(lq, keys) {
-		return windows.Filter(full, q)
+		return windows.FilterWith(full, q, o)
 	}
 	var out []windows.Window
 	coded := map[uint64]bool{}
@@ -55,7 +55,7 @@ func filterWithCodes(full []windows.Window, codes map[uint64]string, keys []rune
 			coded[w.Key()] = true
 		}
 	}
-	for _, w := range windows.Filter(full, q) {
+	for _, w := range windows.FilterWith(full, q, o) {
 		if !coded[w.Key()] {
 			out = append(out, w)
 		}

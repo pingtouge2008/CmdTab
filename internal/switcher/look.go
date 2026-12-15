@@ -5,7 +5,6 @@ import (
 	"unicode"
 
 	"cmdtab/internal/config"
-	"cmdtab/internal/hotkey"
 )
 
 // look is how the panel shows the windows, from the settings.
@@ -18,13 +17,13 @@ type look struct {
 	Hints string
 }
 
-func lookOf(st config.Settings, hold uint64) look {
+func lookOf(st config.Settings) look {
 	return look{
 		Style:      st.Style,
 		Titles:     st.Titles,
 		Truncation: st.Truncation,
 		MouseHover: st.MouseHover,
-		Hints:      actionHints(hold),
+		Hints:      actionHints(),
 	}
 }
 
@@ -42,24 +41,9 @@ func pictureSize(style config.Style, thumbW int) (w, ar float32) {
 	return tw, thumbAR
 }
 
-func modSymbol(flag uint64) string {
-	switch flag {
-	case hotkey.FlagCommand:
-		return "⌘"
-	case hotkey.FlagOption:
-		return "⌥"
-	case hotkey.FlagControl:
-		return "⌃"
-	}
-	return ""
-}
-
-// actionHints describes the window action keys for a switch held with hold.
-func actionHints(hold uint64) string {
-	m := modSymbol(hotkey.ActionModifier(hold))
-	return strings.Join([]string{
-		m + "W 关闭", m + "M 最小化", m + "H 隐藏", m + "F 全屏", m + "Q 退出", "Esc 取消",
-	}, "   ")
+// actionHints describes the keys of the window actions.
+func actionHints() string {
+	return strings.Join([]string{"F1 关闭", "F2 最小化", "F3 隐藏", "F4 全屏", "F5 退出", "Esc 取消"}, "   ")
 }
 
 // runeWidth is the width of r in halves of a CJK character.

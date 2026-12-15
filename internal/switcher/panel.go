@@ -39,6 +39,10 @@ type Panel struct {
 	look     *ui.Signal[look]
 	selected *ui.Signal[uint64]
 	query    *ui.Signal[string]
+	// big is a large picture of window bigKey, for the titles and preview
+	// style.
+	big    *ui.Signal[*ui.Bitmap]
+	bigKey *ui.Signal[uint64]
 
 	// Called on the main thread with the card's window key.
 	onClick  func(key uint64)
@@ -94,6 +98,8 @@ func newPanel(onClick, onHover func(key uint64), onAction func(key uint64, act r
 		look:     ui.NewSignal(look{Style: config.StyleThumbnails}),
 		selected: ui.NewSignal(uint64(0)),
 		query:    ui.NewSignal(""),
+		big:      ui.NewSignal[*ui.Bitmap](nil),
+		bigKey:   ui.NewSignal(uint64(0)),
 		onClick:  onClick,
 		onHover:  onHover,
 		onAction: onAction,
@@ -151,6 +157,13 @@ func (p *Panel) view() {
 				})
 				return
 			}
+			if lk.Style == config.StyleTitlesPreview {
+				p.listAndPreview(cards, lay, lk)
+				ui.Box().Style(footer).Children(func() {
+					ui.Text(lk.Hints).Style(footerText)
+				})
+				return
+			}
 			grid := func() {
 				ui.Row().Style(s.Width(s.Fill), s.Grow(1), s.Wrap(true), s.Justify(s.Center),
 					s.AlignContent(s.Center), s.Gap(cardGap), s.PaddingX(outerPad), s.PaddingY(outerPad/2)).Children(func() {
@@ -168,6 +181,87 @@ func (p *Panel) view() {
 				ui.Text(lk.Hints).Style(footerText)
 			})
 		})
+	})
+}
+
+// listAndPreview shows the title rows on the left and the selected window,
+// large, on the right.
+func (p *Panel) listAndPreview(cards []*card, lay layout, lk look) {
+	ui.Row().Style(s.Width(s.Fill), s.Grow(1), s.Shrink(1), s.Align(s.Start), s.Gap(previewGap), s.PaddingX(outerPad), s.PaddingTop(outerPad)).Children(func() {
+		list := func() {
+			ui.Column().Style(s.Width(cardW(lay.ThumbW)), s.Gap(cardGap)).Children(func() {
+				for _, cd := range cards {
+					p.card(cd, lay, lk)
+				}
+			})
+		}
+		if lay.Scroll {
+			ui.ScrollView().Style(s.Width(cardW(lay.ThumbW)), s.Height(s.Fill), s.NoShrink(true)).Children(list)
+		} else {
+			ui.Box().Style(s.NoShrink(true)).Children(list)
+		}
+		// The selected card, followed as the selection moves.
+		selected := ui.NewMemo(func() *card {
+			key := p.selected.Get()
+			for _, cd := range p.cards.Get() {
+				if cd.key == key {
+					return cd
+				}
+			}
+			return nil
+		})
+		ui.Column().Style(s.Width(lay.PreviewW), s.Gap(8), s.NoShrink(true)).Children(func() {
+			ui.Box().Style(s.Width(lay.PreviewW), s.Height(lay.PreviewH), s.Radius(8), s.Align(s.Center), s.Justify(s.Center),
+				s.Background(s.Palette.Text.Alpha(0.06))).Children(func() {
+				// The large picture once it is taken, the thumbnail before.
+				pic := func() *ui.Bitmap {
+					cd := selected.Get()
+					if cd == nil {
+						return nil
+					}
+					if p.bigKey.Get() == cd.key {
+						if b := p.big.Get(); b != nil {
+							return b
+						}
+					}
+					return cd.thumb.Get()
+				}
+				ui.Show(func() bool { return pic() != nil }, func() {
+					ui.Image(func() ui.ImageSource { return pic() }).Fit(ui.Contain).
+						Style(s.Width(s.Fill), s.Height(s.Fill), s.Radius(6))
+				}, func() {
+					ui.Dynamic(func() {
+						if cd := selected.Get(); cd != nil && cd.icon != nil {
+							side := min(lay.PreviewH*0.4, 128)
+							ui.Image(cd.icon).Style(s.Width(side), s.Height(side))
+						}
+					})
+				})
+			})
+			ui.Text(func() string {
+				cd := selected.Get()
+				if cd == nil {
+					return ""
+				}
+				if b := badge(cd.win); b != "" {
+					return cd.win.Caption(config.TitlesAppAndWindow) + "  ·  " + b
+				}
+				return cd.win.Caption(config.TitlesAppAndWindow)
+			}).Style(s.FontSize(13), s.FontWeight(s.Medium), s.SingleLine(true), s.Width(s.Fill), s.TextAlign(s.Center))
+		})
+	})
+}
+
+// SetBig shows img as the large picture of window key, when it is the one
+// selected.
+func (p *Panel) SetBig(key uint64, img *image.RGBA) {
+	p.win.Update(func() {
+		var b *ui.Bitmap
+		if img != nil {
+			b = ui.NewBitmap(img)
+		}
+		p.bigKey.Set(key)
+		p.big.Set(b)
 	})
 }
 
@@ -242,7 +336,7 @@ func (p *Panel) card(cd *card, lay layout, lk look) {
 		})
 	}
 
-	if lk.Style == config.StyleTitles {
+	if lk.Style == config.StyleTitles || lk.Style == config.StyleTitlesPreview {
 		textW := lay.ThumbW - 18 - 8 - 2*cardPad
 		if cd.code != "" {
 			textW -= 30

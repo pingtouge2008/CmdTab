@@ -30,6 +30,48 @@ type layout struct {
 	// Scroll is set when the cards are taller than the panel can be: they
 	// scroll, following the selection.
 	Scroll bool
+	// PreviewW and PreviewH size the preview beside the list, in the
+	// titles and preview style; 0 in the others.
+	PreviewW, PreviewH float32
+}
+
+// Geometry of the titles and preview style.
+const (
+	previewListW   = 300 // a title row's text area
+	previewGap     = 14  // between the list and the preview
+	previewCaption = 40  // the title under the preview
+	minPreviewW    = 320
+	maxPreviewW    = 960
+)
+
+// computePreviewLayout lays out n title rows on the left and a preview of
+// the selected window on the right, in the work area area, below the
+// filter bar when header is set. The rows scroll when they don't fit.
+func computePreviewLayout(n int, area windows.Rect, header bool) layout {
+	maxW, maxH := float32(area.W)*0.92, float32(area.H)*0.85
+	top := float32(footerH)
+	if header {
+		top += headerH
+	}
+	l := layout{Header: header, ThumbW: previewListW, Cols: 1, Rows: max(n, 1)}
+	listW := cardW(previewListW)
+	l.PreviewW = min(max(maxW-listW-previewGap-2*outerPad, minPreviewW), maxPreviewW)
+	l.PreviewH = float32(math.Round(float64(l.PreviewW * thumbAR)))
+	room := maxH - top - 2*outerPad - previewCaption
+	if l.PreviewH > room {
+		l.PreviewH = max(room, 120)
+		l.PreviewW = float32(math.Round(float64(l.PreviewH / thumbAR)))
+	}
+	listH := float32(max(n, 1))*cardH(0) + float32(max(n, 1)-1)*cardGap
+	content := max(listH, l.PreviewH+previewCaption)
+	h := top + content + 2*outerPad
+	if h > maxH {
+		h = maxH
+	}
+	l.Scroll = listH > h-top-2*outerPad
+	l.W = int(math.Ceil(float64(2*outerPad + listW + previewGap + l.PreviewW)))
+	l.H = int(math.Ceil(float64(h)))
+	return l
 }
 
 func cardW(thumbW float32) float32 { return thumbW + 2*cardPad }

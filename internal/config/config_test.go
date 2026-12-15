@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -11,7 +12,7 @@ func TestLoadMissingGivesDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(s.Shortcuts) != 2 || s.Shortcuts[0].Hold != HoldCommand || s.Shortcuts[1].Apps != AppsActive {
+	if len(s.Shortcuts) != 2 || !slices.Equal(s.Shortcuts[0].Mods, []Mod{ModCommand}) || s.Shortcuts[0].Key != KeyCodeTab || s.Shortcuts[1].Apps != AppsActive {
 		t.Errorf("default shortcuts = %+v", s.Shortcuts)
 	}
 	if s.Style != StyleThumbnails || s.Order != OrderRecentlyUsed {
@@ -22,8 +23,9 @@ func TestLoadMissingGivesDefaults(t *testing.T) {
 func TestSaveLoadRoundTrip(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "dir", "settings.json")
 	in := Defaults()
-	in.Shortcuts[1].Hold = HoldControl
-	in.Shortcuts[1].Next = NextGrave
+	in.Shortcuts[1].Mods = []Mod{ModCommand, ModShift, ModControl, ModShift}
+	in.Shortcuts[1].Key, in.Shortcuts[1].KeyName = 40, "K"
+	in.Shortcuts = append(in.Shortcuts, NewShortcut())
 	in.Shortcuts[0].OnRelease = ReleaseKeepOpen
 	in.IncludeMinimized = false
 	in.Style = StyleTitles
@@ -36,7 +38,9 @@ func TestSaveLoadRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out.Shortcuts[1].Hold != HoldControl || out.Shortcuts[1].Next != NextGrave || out.Shortcuts[0].OnRelease != ReleaseKeepOpen {
+	if len(out.Shortcuts) != 3 || !slices.Equal(out.Shortcuts[1].Mods, []Mod{ModControl, ModShift, ModCommand}) ||
+		out.Shortcuts[1].Key != 40 || out.Shortcuts[0].OnRelease != ReleaseKeepOpen ||
+		out.Shortcuts[2].Key != KeyNone || out.Shortcuts[2].Ready() {
 		t.Errorf("shortcuts lost: %+v", out.Shortcuts)
 	}
 	if out.IncludeMinimized || out.Style != StyleTitles {
@@ -106,5 +110,29 @@ func TestQuickKeysAndColumns(t *testing.T) {
 	s.Normalize()
 	if s.QuickKeys != DefaultQuickKeys {
 		t.Errorf("one key kept: %q", s.QuickKeys)
+	}
+}
+
+func TestShortcutsOfVersion02Migrate(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	v02 := `{"shortcuts": [
+		{"enabled": true, "hold": "cmd", "next": "tab", "apps": "all", "allSpaces": true, "onRelease": "focus"},
+		{"enabled": false, "hold": "ctrl", "next": "grave", "apps": "active", "allSpaces": false, "onRelease": "keep-open"}]}`
+	if err := os.WriteFile(path, []byte(v02), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, b := s.Shortcuts[0], s.Shortcuts[1]
+	if !slices.Equal(a.Mods, []Mod{ModCommand}) || a.Key != KeyCodeTab || !a.Ready() {
+		t.Errorf("⌘Tab = %+v", a)
+	}
+	if !slices.Equal(b.Mods, []Mod{ModControl}) || b.Key != KeyCodeGrave || b.KeyName != "`" || b.Enabled || b.OnRelease != ReleaseKeepOpen {
+		t.Errorf("⌃` = %+v", b)
+	}
+	if a.LegacyHold != "" || b.LegacyNext != "" {
+		t.Error("legacy fields kept")
 	}
 }

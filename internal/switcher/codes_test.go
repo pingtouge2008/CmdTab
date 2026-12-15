@@ -27,11 +27,11 @@ func TestCodes(t *testing.T) {
 		return out
 	}
 	// "11" finds the window coded 11 first, then the one titled "Report 11".
-	if got := ids(filterWithCodes(ws, codes, keys, "11")); !slices.Equal(got, []uint32{1, 12}) {
+	if got := ids(filterWithCodes(ws, codes, keys, "11", windows.FilterOptions{})); !slices.Equal(got, []uint32{1, 12}) {
 		t.Errorf(`"11" = %v`, got)
 	}
 	// "2" starts the codes 21-23, of windows 10-12.
-	if got := ids(filterWithCodes(ws, codes, keys, "2")); !slices.Equal(got, []uint32{10, 11, 12}) {
+	if got := ids(filterWithCodes(ws, codes, keys, "2", windows.FilterOptions{})); !slices.Equal(got, []uint32{10, 11, 12}) {
 		t.Errorf(`"2" = %v`, got)
 	}
 	if w, ok := exactCode(ws, codes, "15"); !ok || w.ID != 5 {
@@ -46,7 +46,7 @@ func TestCodes(t *testing.T) {
 	if codes[1] != "aa" || codes[5] != "sa" {
 		t.Errorf("letter codes = %v", codes)
 	}
-	if got := filterWithCodes(ws, codes, keys, "report"); len(got) != 1 || got[0].ID != 12 {
+	if got := filterWithCodes(ws, codes, keys, "report", windows.FilterOptions{}); len(got) != 1 || got[0].ID != 12 {
 		t.Errorf(`"report" = %v`, ids(got))
 	}
 	// 81 codes at most for 9 keys.

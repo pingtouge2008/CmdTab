@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"slices"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -28,7 +29,7 @@ var (
 		s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Background(s.Palette.Background), s.FontSize(12), s.FontWeight(s.Medium))
 	controlW  = s.Width(210)
 	statusDot = s.Of(s.Width(8), s.Height(8), s.Radius(4))
-	styleTile = s.Of(s.Width(132), s.Padding(8), s.Gap(8), s.Radius(10), s.Align(s.Center), s.BorderWidth(2),
+	styleTile = s.Of(s.Width(118), s.Padding(8), s.Gap(8), s.Radius(10), s.Align(s.Center), s.BorderWidth(2),
 		s.BorderColor(s.Transparent), s.Hover(s.Background(s.Palette.SurfaceHover)))
 	styleTileOn = s.Of(s.BorderColor(s.Palette.Accent), s.Background(s.Palette.Accent.Alpha(0.08)))
 	sketchBox   = s.Of(s.Background(s.Palette.TextMuted.Alpha(0.35)), s.Radius(3))
@@ -199,71 +200,89 @@ func (m *settingsModel) view() {
 	})
 }
 
-func holdSymbol(h string) string {
-	switch config.Hold(h) {
-	case config.HoldOption:
-		return "⌥"
-	case config.HoldControl:
-		return "⌃"
-	}
-	return "⌘"
-}
-
-func nextSymbol(n string) string {
-	if config.NextKey(n) == config.NextGrave {
-		return "`"
-	}
-	return "Tab"
-}
-
 func (m *settingsModel) shortcutsPage() {
-	page("快捷键", "两组快捷键各自决定显示哪些窗口；按住修饰键，再按切换键打开面板。", func() {
-		for i, sm := range m.shortcuts {
-			section(fmt.Sprintf("快捷键 %d", i+1), func(g *group) {
-				m.shortcutHeader(i, sm)
-				g.rows = 1 // the rows below draw their dividers
-				g.row("按住", "整个切换过程中保持按住", func() {
-					choice(sm.hold, opt(config.HoldCommand, "⌘ Command"), opt(config.HoldOption, "⌥ Option"), opt(config.HoldControl, "⌃ Control"))
+	page("快捷键", "每个快捷键决定显示哪些窗口：按住修饰键，再按一次按键打开面板，继续按选下一个。", func() {
+		ui.Dynamic(func() {
+			list := m.shortcuts.Get()
+			for i, sm := range list {
+				section(fmt.Sprintf("快捷键 %d", i+1), func(g *group) {
+					m.shortcutHeader(i, sm, len(list) > 1)
+					g.rows = 1 // the rows below draw their dividers
+					g.row("显示", "", func() {
+						choice(sm.apps, opt(config.AppsAll, "所有应用的窗口"), opt(config.AppsActive, "当前应用的窗口"))
+					})
+					g.toggle(fmt.Sprintf("快捷键 %d 包含其他桌面", i+1), "列出其他桌面（Space）上的窗口", sm.allSpaces)
+					g.row("松开修饰键时", "保持打开时，用回车或单击切换，Esc 或点击面板外关闭", func() {
+						choice(sm.onRelease, opt(config.ReleaseFocus, "切换到选中的窗口"), opt(config.ReleaseKeepOpen, "保持面板打开"))
+					})
 				})
-				g.row("再按", "按一次打开面板，继续按选择下一个", func() {
-					choice(sm.next, opt(config.NextTab, "Tab ⇥"), opt(config.NextGrave, "` （Tab 上方的键）"))
-				})
-				g.row("显示", "", func() {
-					choice(sm.apps, opt(config.AppsAll, "所有应用的窗口"), opt(config.AppsActive, "当前应用的窗口"))
-				})
-				g.toggle(fmt.Sprintf("快捷键 %d 包含其他桌面", i+1), "列出其他桌面（Space）上的窗口", sm.allSpaces)
-				g.row("松开按键时", "保持打开时，用回车或单击切换，Esc 或点击面板外关闭", func() {
-					choice(sm.onRelease, opt(config.ReleaseFocus, "切换到选中的窗口"), opt(config.ReleaseKeepOpen, "保持面板打开"))
-				})
+			}
+		})
+		ui.Row().Style(s.Width(s.Fill), s.Justify(s.Center)).Children(func() {
+			ui.Button("＋ 添加快捷键").OnClick(func() {
+				sm := newShortcutModel(config.NewShortcut())
+				m.shortcuts.Set(append(m.shortcuts.Peek(), sm))
+				m.startRecording(sm)
 			})
-		}
+		})
 		section("面板中的按键", func(g *group) {
 			g.row("下一个 / 上一个", "", func() { keys("Tab", "/", "→"); ui.Text("  ").Style(hintText); keys("⇧", "+", "Tab", "/", "←") })
 			g.row("上一行 / 下一行", "移到上下行中位置最近的窗口", func() { keys("↑", "/", "↓") })
-			g.row("过滤窗口", "直接输入文字，匹配标题、应用名和 Bundle ID", func() { keys("A", "…", "Z") })
+			g.row("过滤窗口", "直接输入文字，匹配标题、应用名、Bundle ID 和拼音", func() { keys("A", "…", "Z") })
 			g.row("快速跳转", "输入窗口上的两位编号", func() { keys("1", "1") })
-			g.row("关闭 / 最小化 / 隐藏 / 全屏 / 退出", "按住修饰键为 ⌃ 时改用 ⌥", func() { keys("⌃", "+", "W", "M", "H", "F", "Q") })
+			g.row("关闭 / 最小化 / 隐藏 / 全屏 / 退出", "笔记本上如果 F 键是亮度、音量等功能，按住 fn 再按", func() { keys("F1", "F2", "F3", "F4", "F5") })
 			g.row("切换 / 取消", "Esc 先清空过滤文字", func() { keys("Return", "/", "Esc") })
 		})
 	})
 }
 
-// shortcutHeader shows the shortcut as key caps, beside its switch.
-func (m *settingsModel) shortcutHeader(i int, sm shortcutModel) {
+// shortcutHeader shows the shortcut as key caps, with buttons to record
+// it again and delete it, beside its switch.
+func (m *settingsModel) shortcutHeader(i int, sm *shortcutModel, deletable bool) {
 	ui.Row().Style(rowStyle, s.PaddingY(14)).Children(func() {
-		ui.Row().Style(s.Grow(1), s.Gap(12), s.Align(s.Center)).Children(func() {
+		ui.Row().Style(s.Grow(1), s.Shrink(1), s.Gap(12), s.Align(s.Center)).Children(func() {
 			ui.Dynamic(func() {
-				keys(holdSymbol(sm.hold.Get()), "+", nextSymbol(sm.next.Get()))
-			})
-			ui.Text(func() string {
-				if config.Apps(sm.apps.Get()) == config.AppsActive {
-					return "当前应用的窗口"
+				switch {
+				case sm.recording.Get():
+					ui.Text("请按下组合键…（至少含 ⌘ ⌥ ⌃ 之一，Esc 取消）").Style(rowTitle, s.TextColor(s.Palette.Accent))
+				case sm.key.Get() < 0:
+					ui.Text("未设置").Style(rowTitle, s.TextColor(s.Palette.TextMuted))
+				default:
+					var caps []string
+					for _, r := range hotkeySymbols(sm.mods.Get()) {
+						caps = append(caps, string(r))
+					}
+					keys(append(append(caps, "+"), sm.keyName.Get())...)
 				}
-				return "所有窗口"
-			}).Style(rowTitle, s.FontWeight(s.Semibold))
+			})
 		})
+		ui.Show(sm.recording, func() {
+			ui.Button("取消").OnClick(func() { m.stopRecording() })
+		}, func() {
+			ui.Button("录制").Label(fmt.Sprintf("录制快捷键 %d", i+1)).OnClick(func() { m.startRecording(sm) })
+		})
+		if deletable {
+			ui.Button("删除").Label(fmt.Sprintf("删除快捷键 %d", i+1)).OnClick(func() {
+				if sm.recording.Peek() {
+					m.stopRecording()
+				}
+				m.shortcuts.Set(slices.DeleteFunc(slices.Clone(m.shortcuts.Peek()), func(o *shortcutModel) bool { return o == sm }))
+			})
+		}
 		ui.Switch(sm.enabled, "").Label(fmt.Sprintf("启用快捷键 %d", i+1))
 	})
+}
+
+// hotkeySymbols writes modifiers as ⌃⌥⇧⌘.
+func hotkeySymbols(mods []config.Mod) string {
+	sym := map[config.Mod]string{config.ModControl: "⌃", config.ModOption: "⌥", config.ModShift: "⇧", config.ModCommand: "⌘"}
+	out := ""
+	for _, m := range config.ModOrder {
+		if slices.Contains(mods, m) {
+			out += sym[m]
+		}
+	}
+	return out
 }
 
 func (m *settingsModel) windowsPage() {
@@ -274,6 +293,14 @@ func (m *settingsModel) windowsPage() {
 			g.toggle("全屏的窗口", "", m.fullscreen)
 			g.toggle("没有窗口的应用", "列在末尾，选中后激活该应用；只用于显示所有应用的快捷键", m.windowless)
 			g.toggle("只显示面板所在显示器的窗口", "多显示器时有用", m.activeDisplay)
+		})
+		section("搜索", func(g *group) {
+			g.toggle("拼音搜索", "中文标题和应用名可以用拼音过滤：输入 zd 或 zhongduan 找到“终端”", m.pinyin)
+			ui.Show(m.pinyin, func() {
+				divider()
+				g.rows = 1
+				g.toggle("模糊音", "z/zh、c/ch、s/sh、n/l、an/ang、en/eng、in/ing 视为相同", m.pinyinFuzzy)
+			})
 		})
 		section("排序", func(g *group) {
 			g.row("顺序", "", func() {
@@ -292,7 +319,7 @@ func (m *settingsModel) windowsPage() {
 // styleTiles picks the panel's style from sketches of it.
 func (m *settingsModel) styleTiles() {
 	sketch := func(st config.Style) {
-		ui.Box().Style(s.Width(112), s.Height(64), s.Radius(6), s.Background(s.Palette.Background),
+		ui.Box().Style(s.Width(100), s.Height(60), s.Radius(6), s.Background(s.Palette.Background),
 			s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Padding(8), s.Justify(s.Center)).Children(func() {
 			switch st {
 			case config.StyleThumbnails:
@@ -305,26 +332,36 @@ func (m *settingsModel) styleTiles() {
 					}
 				})
 			case config.StyleAppIcons:
-				ui.Row().Style(s.Gap(7), s.Justify(s.Center)).Children(func() {
+				ui.Row().Style(s.Gap(5), s.Justify(s.Center)).Children(func() {
 					for range 4 {
-						ui.Box().Style(sketchBox, s.Width(18), s.Height(18), s.Radius(5))
+						ui.Box().Style(sketchBox, s.Width(15), s.Height(15), s.Radius(4))
 					}
+				})
+			case config.StyleTitlesPreview:
+				ui.Row().Style(s.Gap(5), s.Align(s.Center)).Children(func() {
+					ui.Column().Style(s.Gap(4)).Children(func() {
+						for i := range 4 {
+							ui.Box().Style(sketchBox, s.Width(float32(28-i*4)), s.Height(4))
+						}
+					})
+					ui.Box().Style(sketchBox, s.Width(46), s.Height(34))
 				})
 			default:
 				ui.Column().Style(s.Gap(4)).Children(func() {
 					for i := range 4 {
 						ui.Row().Style(s.Gap(4), s.Align(s.Center)).Children(func() {
 							ui.Box().Style(sketchBox, s.Width(7), s.Height(7), s.Radius(2))
-							ui.Box().Style(sketchBox, s.Width(float32(70-i*12)), s.Height(4))
+							ui.Box().Style(sketchBox, s.Width(float32(62-i*10)), s.Height(4))
 						})
 					}
 				})
 			}
 		})
 	}
-	ui.Row().Style(s.Gap(12), s.Padding(12), s.Justify(s.Center), s.Width(s.Fill)).Children(func() {
+	ui.Row().Style(s.Gap(8), s.Padding(12), s.Justify(s.Center), s.Width(s.Fill)).Children(func() {
 		for _, o := range [][2]string{
 			opt(config.StyleThumbnails, "窗口缩略图"), opt(config.StyleAppIcons, "应用图标"), opt(config.StyleTitles, "标题列表"),
+			opt(config.StyleTitlesPreview, "列表 + 预览"),
 		} {
 			v := o[0]
 			ui.Column().Style(styleTile, s.Dynamic(func() s.Attr {

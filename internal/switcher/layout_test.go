@@ -108,3 +108,22 @@ func TestLayoutFixedColumnsScroll(t *testing.T) {
 		t.Errorf("adaptive titles use %d columns", l.Cols)
 	}
 }
+
+func TestPreviewLayout(t *testing.T) {
+	area := windows.Rect{W: 1920, H: 1000}
+	l := computePreviewLayout(5, area, false)
+	if l.Cols != 1 || l.PreviewW != maxPreviewW || l.PreviewH != maxPreviewW*thumbAR || l.Scroll {
+		t.Errorf("5 rows = %+v", l)
+	}
+	if l.W > int(area.W) || l.H > int(area.H*0.85) {
+		t.Errorf("too big: %dx%d", l.W, l.H)
+	}
+	l = computePreviewLayout(60, area, true)
+	if !l.Scroll || l.H != 850 {
+		t.Errorf("60 rows = %+v", l)
+	}
+	small := computePreviewLayout(5, windows.Rect{W: 1280, H: 700}, false)
+	if small.PreviewH > 700*0.85 || small.W > 1280 {
+		t.Errorf("small screen = %+v", small)
+	}
+}

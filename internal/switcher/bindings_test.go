@@ -9,17 +9,26 @@ import (
 
 func TestBindings(t *testing.T) {
 	st := config.Defaults()
-	st.Shortcuts[1].Hold = config.HoldCommand
-	st.Shortcuts[1].Next = config.NextGrave
+	st.Shortcuts[1].Mods = []config.Mod{config.ModCommand, config.ModShift}
+	st.Shortcuts[1].Key = config.KeyCodeGrave
 	st.Shortcuts[1].OnRelease = config.ReleaseKeepOpen
+	st.Shortcuts = append(st.Shortcuts, config.NewShortcut(), st.Shortcuts[0])
 	cfg := Bindings(st)
 	b := cfg.Shortcuts[1]
-	if b.Hold != hotkey.FlagCommand || b.Next != hotkey.KeyGrave || !b.KeepOpen || !b.Enabled {
+	if b.Hold != hotkey.FlagCommand|hotkey.FlagShift || b.Next != hotkey.KeyGrave || !b.KeepOpen || !b.Enabled {
 		t.Errorf("binding = %+v", b)
 	}
-	st.Shortcuts[1].Next = config.NextTab
-	if Bindings(st).Shortcuts[1].Enabled {
+	if cfg.Shortcuts[2].Enabled {
+		t.Error("a shortcut not recorded is enabled")
+	}
+	if cfg.Shortcuts[3].Enabled {
 		t.Error("a duplicate of ⌘Tab stays enabled")
+	}
+	if got := ShortcutText(st.Shortcuts[1]); got != "⇧⌘ `" && got != "⇧⌘ Tab" {
+		t.Errorf("text = %q", got)
+	}
+	if mods := FlagMods(hotkey.FlagCommand | hotkey.FlagControl); len(mods) != 2 || mods[0] != config.ModControl {
+		t.Errorf("FlagMods = %v", mods)
 	}
 }
 

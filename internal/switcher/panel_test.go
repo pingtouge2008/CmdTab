@@ -35,7 +35,7 @@ var testWindows = []windows.Window{
 func fillPanel(p *Panel, style config.Style, hover bool, n int) {
 	icon := image.NewRGBA(image.Rect(0, 0, 8, 8))
 	w, ar := pictureSize(style, 160)
-	lk := look{Style: style, Titles: config.TitlesWindow, Truncation: config.TruncateEnd, MouseHover: hover, Hints: actionHints(hotkey.FlagCommand)}
+	lk := look{Style: style, Titles: config.TitlesWindow, Truncation: config.TruncateEnd, MouseHover: hover, Hints: actionHints()}
 	p.fill(testWindows[:n], testWindows[1].Key(), computeLayout(n, w, ar, windows.Rect{W: 1200, H: 800}, false, 0), lk,
 		map[int32]*image.RGBA{10: icon, 30: icon}, map[uint32]*image.RGBA{2: icon},
 		assignCodes(testWindows[:n], []rune("123456789")), "")
@@ -47,7 +47,7 @@ func TestPanelViewShowsCardsAndClicks(t *testing.T) {
 	tt := ui.NewTester(p.view, 900, 320)
 	fillPanel(p, config.StyleThumbnails, false, 3)
 	tt.Advance(1)
-	for _, want := range []string{"zsh", "访达", "最小化", "音乐", "无窗口", "⌃W 关闭", "11", "12", "13"} {
+	for _, want := range []string{"zsh", "访达", "最小化", "音乐", "无窗口", "F1 关闭", "11", "12", "13"} {
 		if !tt.HasText(want) {
 			t.Errorf("missing %q in %q", want, tt.Texts())
 		}
@@ -149,7 +149,7 @@ func TestPanelOneColumnScrollsToSelection(t *testing.T) {
 		t.Fatalf("layout = %+v", lay)
 	}
 	tt := ui.NewTester(p.view, float32(lay.W), float32(lay.H))
-	lk := look{Style: config.StyleTitles, Titles: config.TitlesWindow, Truncation: config.TruncateEnd, Hints: actionHints(hotkey.FlagCommand)}
+	lk := look{Style: config.StyleTitles, Titles: config.TitlesWindow, Truncation: config.TruncateEnd, Hints: actionHints()}
 	p.fill(ws, ws[29].Key(), lay, lk, nil, nil, assignCodes(ws, []rune("123456789")), "")
 	tt.Advance(1)
 	tt.Frame()
@@ -167,5 +167,46 @@ func TestPanelOneColumnScrollsToSelection(t *testing.T) {
 	}
 	if os.Getenv("CMDTAB_SHOT") != "" {
 		savePNG(t, "/tmp/cmdtab-panel-scroll.png", tt.Image())
+	}
+}
+
+func TestPanelListAndPreview(t *testing.T) {
+	var l panelLog
+	p := testPanel(&l)
+	var ws []windows.Window
+	for i := range 6 {
+		ws = append(ws, windows.Window{ID: uint32(i + 1), PID: 10, AppName: "终端", Title: "窗口 " + string(rune('A'+i)), OnCurrentSpace: true})
+	}
+	lay := computePreviewLayout(len(ws), windows.Rect{W: 1400, H: 800}, false)
+	tt := ui.NewTester(p.view, float32(lay.W), float32(lay.H))
+	shot := image.NewRGBA(image.Rect(0, 0, 160, 100))
+	for i := 0; i < len(shot.Pix); i += 4 {
+		shot.Pix[i], shot.Pix[i+1], shot.Pix[i+2], shot.Pix[i+3] = 0x30, 0x60, 0xa0, 0xff
+	}
+	lk := look{Style: config.StyleTitlesPreview, Titles: config.TitlesWindow, Truncation: config.TruncateEnd, Hints: actionHints()}
+	p.fill(ws, ws[1].Key(), lay, lk, nil, map[uint32]*image.RGBA{2: shot}, assignCodes(ws, []rune("123456789")), "")
+	tt.Advance(1)
+	if !tt.HasText("终端 — 窗口 B") || !tt.HasText("窗口 F") {
+		t.Errorf("list or caption missing: %q", tt.Texts())
+	}
+	p.selected.Set(ws[3].Key())
+	tt.Frame()
+	if !tt.HasText("终端 — 窗口 D") {
+		t.Errorf("the caption did not follow the selection: %q", tt.Texts())
+	}
+	p.bigKey.Set(ws[3].Key())
+	p.big.Set(ui.NewBitmap(shot))
+	tt.Frame()
+	if err := tt.Click("窗口 E"); err != nil {
+		t.Fatal(err)
+	}
+	if l.clicked != 5 {
+		t.Errorf("clicked %d, want 5", l.clicked)
+	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("signals read outside bindings at %v", u)
+	}
+	if os.Getenv("CMDTAB_SHOT") != "" {
+		savePNG(t, "/tmp/cmdtab-panel-preview.png", tt.Image())
 	}
 }

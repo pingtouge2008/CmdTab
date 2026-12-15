@@ -114,7 +114,7 @@ func TestTypingFiltersAndEscapeClears(t *testing.T) {
 		{KeyDown, KeyTab, FlagCommand, true, Open},
 		{KeyUp, KeyTab, FlagCommand, true, -1},
 		{KeyDown, 0, FlagCommand, true, Type},
-		{KeyDown, 99, FlagCommand, true, -1}, // a key that types nothing
+		{KeyDown, 105, FlagCommand, true, -1}, // a key that types nothing (F13)
 		{KeyDown, KeyDelete, FlagCommand, true, Backspace},
 		{KeyDown, 0, FlagCommand, true, Type},
 		{KeyDown, KeyEscape, FlagCommand, true, ClearFilter},
@@ -183,5 +183,78 @@ func TestMouse(t *testing.T) {
 	m.Handle(KeyDown, KeyTab, FlagCommand)
 	if ev, ok := m.HandleMouse(1, 2); !ok || ev.Kind != MouseDown || ev.X != 1 || ev.Y != 2 {
 		t.Errorf("mouse = %+v %v", ev, ok)
+	}
+}
+
+func TestFunctionKeyActions(t *testing.T) {
+	m := NewMachine(defaults(), translate)
+	m.Handle(KeyDown, KeyTab, FlagCommand)
+	for key, want := range map[int]rune{KeyF1: ActClose, KeyF2: ActMinimize, KeyF3: ActHide, KeyF4: ActFullscreen, KeyF5: ActQuit} {
+		sw, ev, ok := m.Handle(KeyDown, key, FlagCommand|1<<23) // fn held, as F keys report
+		if !sw || !ok || ev.Kind != Action || ev.Char != want {
+			t.Errorf("key %d = %v %q, want Action %q", key, ev.Kind, ev.Char, want)
+		}
+	}
+	// Not switching: F1 goes to the app.
+	m.Reset()
+	if sw, _, ok := m.Handle(KeyDown, KeyF1, 0); sw || ok {
+		t.Error("F1 taken while not switching")
+	}
+}
+
+func TestModifierSets(t *testing.T) {
+	m := NewMachine(Config{Shortcuts: []Binding{
+		{Enabled: true, Hold: FlagCommand | FlagOption, Next: 40}, // ⌘⌥K
+		{Enabled: true, Hold: FlagControl | FlagShift, Next: KeyTab},
+		{Enabled: true, Hold: FlagCommand, Next: -1}, // not recorded yet
+	}}, translate)
+	run(t, m, []step{
+		{KeyDown, 40, FlagCommand, false, -1},
+		{KeyDown, 40, FlagCommand | FlagOption, true, Open},
+		{KeyDown, 40, FlagCommand | FlagOption, true, Next},
+		{FlagsChanged, 0, FlagCommand | FlagOption, false, -1},
+		{FlagsChanged, 0, FlagCommand, false, Commit}, // ⌥ up: either one ends it
+	})
+	// ⇧ in the shortcut: it opens forward and doesn't reverse.
+	_, ev, ok := m.Handle(KeyDown, KeyTab, FlagControl|FlagShift)
+	if !ok || ev.Kind != Open || ev.Shortcut != 1 || ev.Reverse {
+		t.Errorf("⌃⇧Tab = %+v %v", ev, ok)
+	}
+	run(t, m, []step{
+		{KeyDown, KeyTab, FlagControl | FlagShift, true, Next},
+		{FlagsChanged, 0, FlagControl, false, Commit},
+	})
+	// ⌃Tab alone matches neither.
+	run(t, m, []step{{KeyDown, KeyTab, FlagControl, false, -1}})
+}
+
+func TestRecord(t *testing.T) {
+	m := NewMachine(defaults(), translate)
+	var gotFlags uint64
+	gotKey := -2
+	m.Record(func(flags uint64, key int) { gotFlags, gotKey = flags, key })
+	run(t, m, []step{
+		{KeyDown, 0, 0, true, -1},                // a bare key: swallowed, not recorded
+		{KeyDown, KeyTab, FlagCommand, true, -1}, // ⌘Tab records rather than opens
+	})
+	if gotFlags != FlagCommand || gotKey != KeyTab || m.Recording() || m.Active() {
+		t.Errorf("recorded %#x %d, recording %v, active %v", gotFlags, gotKey, m.Recording(), m.Active())
+	}
+	m.Record(func(flags uint64, key int) { gotKey = key })
+	run(t, m, []step{{KeyDown, KeyEscape, 0, true, -1}})
+	if gotKey != -1 || m.Recording() {
+		t.Errorf("Escape: key %d, recording %v", gotKey, m.Recording())
+	}
+}
+
+func TestKeyNames(t *testing.T) {
+	if n := KeyName(KeyTab, translate); n != "Tab" {
+		t.Errorf("Tab = %q", n)
+	}
+	if n := KeyName(11, translate); n != "B" {
+		t.Errorf("B = %q", n)
+	}
+	if s := ModSymbols(FlagCommand | FlagShift | FlagControl); s != "⌃⇧⌘" {
+		t.Errorf("symbols = %q", s)
 	}
 }

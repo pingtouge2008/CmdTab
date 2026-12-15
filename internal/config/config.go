@@ -12,21 +12,32 @@ import (
 	"unicode"
 )
 
-// Hold is the modifier held through a switch.
-type Hold string
+// Mod is a modifier key of a shortcut.
+type Mod string
 
 const (
-	HoldCommand Hold = "cmd"
-	HoldOption  Hold = "opt"
-	HoldControl Hold = "ctrl"
+	ModControl Mod = "ctrl"
+	ModOption  Mod = "opt"
+	ModShift   Mod = "shift"
+	ModCommand Mod = "cmd"
 )
 
-// NextKey is the key pressed with Hold to start a switch and go to the next window.
-type NextKey string
+// ModOrder is the order a Mac writes modifiers in: ⌃⌥⇧⌘.
+var ModOrder = []Mod{ModControl, ModOption, ModShift, ModCommand}
 
+// Hold and NextKey are the shortcut fields of version 0.2, read once and
+// moved into Mods and Key.
+type (
+	Hold    string
+	NextKey string
+)
+
+// Virtual key codes the default shortcuts use.
 const (
-	NextTab   NextKey = "tab"
-	NextGrave NextKey = "grave" // the key above Tab
+	KeyCodeTab   = 48
+	KeyCodeGrave = 50 // the key above Tab
+	// KeyNone is the key of a shortcut not recorded yet.
+	KeyNone = -1
 )
 
 // Apps is which apps' windows a shortcut shows.
@@ -45,14 +56,39 @@ const (
 	ReleaseKeepOpen Release = "keep-open" // stay open: Return or a click switches, Escape closes
 )
 
-// Shortcut is one way to start a switch, with its own filters.
+// Shortcut is one way to start a switch, with its own filters: hold Mods
+// and press Key.
 type Shortcut struct {
-	Enabled   bool    `json:"enabled"`
-	Hold      Hold    `json:"hold"`
-	Next      NextKey `json:"next"`
+	Enabled bool  `json:"enabled"`
+	Mods    []Mod `json:"mods"`
+	// Key is the virtual key code, KeyNone until recorded; KeyName how the
+	// keyboard layout named it then, for display.
+	Key       int     `json:"key"`
+	KeyName   string  `json:"keyName"`
 	Apps      Apps    `json:"apps"`
 	AllSpaces bool    `json:"allSpaces"`
 	OnRelease Release `json:"onRelease"`
+
+	LegacyHold Hold    `json:"hold,omitempty"`
+	LegacyNext NextKey `json:"next,omitempty"`
+}
+
+// Ready reports whether the shortcut has a key and a modifier other than ⇧.
+func (sc Shortcut) Ready() bool {
+	if sc.Key < 0 {
+		return false
+	}
+	for _, m := range sc.Mods {
+		if m != ModShift {
+			return true
+		}
+	}
+	return false
+}
+
+// NewShortcut returns a shortcut to record, for every window.
+func NewShortcut() Shortcut {
+	return Shortcut{Enabled: true, Key: KeyNone, Apps: AppsAll, AllSpaces: true, OnRelease: ReleaseFocus}
 }
 
 // Order is how the switcher sorts windows.
@@ -71,6 +107,9 @@ const (
 	StyleThumbnails Style = "thumbnails"
 	StyleAppIcons   Style = "app-icons"
 	StyleTitles     Style = "titles"
+	// StyleTitlesPreview lists the titles on the left and previews the
+	// selected window on the right.
+	StyleTitlesPreview Style = "titles-preview"
 )
 
 // Titles is the text under each window.
@@ -111,8 +150,8 @@ const (
 
 // Settings are the user's choices.
 type Settings struct {
-	// Shortcuts holds the two shortcuts: by default ⌘Tab for every window
-	// and ⌥Tab for the active app's.
+	// Shortcuts holds the shortcuts: by default ⌘Tab for every window and
+	// ⌥Tab for the active app's; the user changes them and adds more.
 	Shortcuts []Shortcut `json:"shortcuts"`
 
 	IncludeMinimized  bool `json:"includeMinimized"`
@@ -137,6 +176,12 @@ type Settings struct {
 	ShowDelayMs int `json:"showDelayMs"`
 	// ThumbnailWidth is a thumbnail's width in points.
 	ThumbnailWidth int `json:"thumbnailWidth"`
+
+	// PinyinSearch lets the filter match Chinese titles by pinyin: "zd" or
+	// "zhongduan" finds 终端; PinyinFuzzy also takes z for zh, c for ch, s
+	// for sh, n for l, and an, en, in for ang, eng, ing.
+	PinyinSearch bool `json:"pinyinSearch"`
+	PinyinFuzzy  bool `json:"pinyinFuzzy"`
 
 	// QuickJump labels the windows with two-key codes (11, 12, … with
 	// QuickKeys "123456789"); typing one selects its window, and with
@@ -168,8 +213,8 @@ type Settings struct {
 // app's windows.
 func DefaultShortcuts() []Shortcut {
 	return []Shortcut{
-		{Enabled: true, Hold: HoldCommand, Next: NextTab, Apps: AppsAll, AllSpaces: true, OnRelease: ReleaseFocus},
-		{Enabled: true, Hold: HoldOption, Next: NextTab, Apps: AppsActive, AllSpaces: true, OnRelease: ReleaseFocus},
+		{Enabled: true, Mods: []Mod{ModCommand}, Key: KeyCodeTab, KeyName: "Tab", Apps: AppsAll, AllSpaces: true, OnRelease: ReleaseFocus},
+		{Enabled: true, Mods: []Mod{ModOption}, Key: KeyCodeTab, KeyName: "Tab", Apps: AppsActive, AllSpaces: true, OnRelease: ReleaseFocus},
 	}
 }
 
@@ -200,6 +245,7 @@ func Defaults() Settings {
 		Style:             StyleThumbnails,
 		ListColumns:       1,
 		QuickJump:         true,
+		PinyinSearch:      true,
 		QuickKeys:         DefaultQuickKeys,
 		Titles:            TitlesWindow,
 		Truncation:        TruncateEnd,
@@ -254,19 +300,34 @@ func (s *Settings) Normalize() {
 		}
 	}
 	s.LegacyCmdTabEnabled, s.LegacyCmdTabScope, s.LegacyOptTabEnabled, s.LegacyOptTabAllSpaces = nil, "", nil, nil
-	for len(s.Shortcuts) < 2 {
-		s.Shortcuts = append(s.Shortcuts, DefaultShortcuts()[len(s.Shortcuts)])
-	}
-	s.Shortcuts = s.Shortcuts[:2]
 	for i := range s.Shortcuts {
-		sc, def := &s.Shortcuts[i], DefaultShortcuts()[i]
-		sc.Hold = oneOf(sc.Hold, def.Hold, HoldCommand, HoldOption, HoldControl)
-		sc.Next = oneOf(sc.Next, def.Next, NextTab, NextGrave)
-		sc.Apps = oneOf(sc.Apps, def.Apps, AppsAll, AppsActive)
-		sc.OnRelease = oneOf(sc.OnRelease, def.OnRelease, ReleaseFocus, ReleaseKeepOpen)
+		sc := &s.Shortcuts[i]
+		if len(sc.Mods) == 0 && sc.LegacyHold != "" { // version 0.2
+			sc.Mods = []Mod{Mod(sc.LegacyHold)}
+			sc.Key, sc.KeyName = KeyCodeTab, "Tab"
+			if sc.LegacyNext == "grave" {
+				sc.Key, sc.KeyName = KeyCodeGrave, "`"
+			}
+		}
+		sc.LegacyHold, sc.LegacyNext = "", ""
+		var mods []Mod
+		for _, m := range ModOrder {
+			if slices.Contains(sc.Mods, m) {
+				mods = append(mods, m)
+			}
+		}
+		sc.Mods = mods
+		if sc.Key < 0 || sc.Key > 127 {
+			sc.Key = KeyNone
+		}
+		if sc.Key == KeyNone {
+			sc.KeyName = ""
+		}
+		sc.Apps = oneOf(sc.Apps, AppsAll, AppsAll, AppsActive)
+		sc.OnRelease = oneOf(sc.OnRelease, ReleaseFocus, ReleaseFocus, ReleaseKeepOpen)
 	}
 	s.Order = oneOf(s.Order, d.Order, OrderRecentlyUsed, OrderRecentlyCreated, OrderAlphabetical)
-	s.Style = oneOf(s.Style, d.Style, StyleThumbnails, StyleAppIcons, StyleTitles)
+	s.Style = oneOf(s.Style, d.Style, StyleThumbnails, StyleAppIcons, StyleTitles, StyleTitlesPreview)
 	s.Titles = oneOf(s.Titles, d.Titles, TitlesWindow, TitlesApp, TitlesAppAndWindow)
 	s.Truncation = oneOf(s.Truncation, d.Truncation, TruncateEnd, TruncateMiddle, TruncateStart)
 	s.Screen = oneOf(s.Screen, d.Screen, ScreenMouse, ScreenActive, ScreenMain)

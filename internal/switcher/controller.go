@@ -37,6 +37,8 @@ type Controller struct {
 	preview *Preview
 	pics    *windows.Pictures
 	mru     *windows.MRU
+	// searches is nil until SetSearchMemory.
+	searches *searchMemory
 
 	mu       sync.Mutex
 	settings config.Settings
@@ -67,6 +69,7 @@ type Controller struct {
 	thumbs     map[uint32]*image.RGBA // pictures taken, waiting to show
 	keys       []rune                 // the quick jump keys, nil when off
 	codes      map[uint64]string      // the windows' quick jump codes
+	scrolled   float64                // lines scrolled, not yet a step
 }
 
 // New makes a controller; call it on the main thread once the app is ready.
@@ -84,7 +87,9 @@ func New(m *hotkey.Machine, s config.Settings) *Controller {
 		func(key uint64, act rune) { c.post(func() { c.action(key, act) }) },
 	)
 	c.preview = NewPreview()
+	c.searches = &searchMemory{}
 	m.SetConfig(Bindings(s))
+	m.SetScroll(s.MouseScroll)
 	m.SetIgnore(c.ignored.Load)
 	return c
 }
@@ -95,7 +100,12 @@ func (c *Controller) SetSettings(s config.Settings) {
 	c.settings = s
 	c.mu.Unlock()
 	c.machine.SetConfig(Bindings(s))
+	c.machine.SetScroll(s.MouseScroll)
 }
+
+// SetSearchMemory loads, and keeps saving at path, which window the user
+// switched to after each query; call it before Run.
+func (c *Controller) SetSearchMemory(path string) { c.searches = loadSearchMemory(path) }
 
 func (c *Controller) current() config.Settings {
 	c.mu.Lock()
@@ -178,6 +188,8 @@ func (c *Controller) handle(ev hotkey.Event) {
 		if c.sel < len(c.list) {
 			c.action(c.list[c.sel].Key(), ev.Char)
 		}
+	case hotkey.Scroll:
+		c.scroll(ev.Delta)
 	case hotkey.MouseDown:
 		// A click outside the panel ends the switch; one on it is the panel's.
 		if c.active.Load() && (!c.shown || !c.panelRect.Contains(ev.X, ev.Y)) {
@@ -256,6 +268,10 @@ func (c *Controller) open(ev hotkey.Event) {
 	}
 
 	list, all := windows.List(o, st.Order, st.WindowlessApps && sc.Apps == config.AppsAll, c.mru)
+	if st.MinimizedLast && len(list) > 1 {
+		list = append(list[:1:1], minimizedLast(list[1:])...) // the window the user is in stays first
+	}
+	c.scrolled = 0
 	c.full, c.list, c.query = list, list, ""
 	c.pics.Retain(append(all, list...))
 	c.sel = 0
@@ -412,8 +428,29 @@ func (c *Controller) setQuery(q string) {
 // filter returns the windows of the switch matching the query, those
 // coded by it first.
 func (c *Controller) filter() []windows.Window {
-	return filterWithCodes(c.full, c.codes, c.keys, c.query,
+	ws := filterWithCodes(c.full, c.codes, c.keys, c.query,
 		windows.FilterOptions{Pinyin: c.st.PinyinSearch, PinyinFuzzy: c.st.PinyinFuzzy})
+	if c.st.RememberSearches && c.query != "" && !isCodePrefix(c.query, c.keys) {
+		ws = c.searches.promote(c.query, ws)
+	}
+	return ws
+}
+
+// scroll moves the selection a step for each line scrolled: down to the
+// next window, up to the one before.
+func (c *Controller) scroll(delta float64) {
+	if !c.active.Load() || len(c.list) == 0 {
+		return
+	}
+	c.scrolled += delta
+	for c.scrolled >= 1 {
+		c.scrolled--
+		c.move(-1)
+	}
+	for c.scrolled <= -1 {
+		c.scrolled++
+		c.move(1)
+	}
 }
 
 func (c *Controller) move(by int) {
@@ -512,10 +549,7 @@ func (c *Controller) captureBig(w windows.Window) {
 	}
 	c.bigBusy = true
 	gen, key := c.gen, w.Key()
-	// At the box's size in points: the system pictures windows at their
-	// nominal resolution, so a Retina-sized one would only be scaled up,
-	// four times the memory for the same detail.
-	pw, ph := float64(c.lay.PreviewW), float64(c.lay.PreviewH)
+	pw, ph := float64(c.lay.PreviewW)*c.scale, float64(c.lay.PreviewH)*c.scale
 	go func() {
 		img := windows.CaptureFull(w, int(pw), int(ph))
 		c.post(func() {
@@ -619,9 +653,14 @@ func (c *Controller) commit() {
 	if c.sel < len(c.list) {
 		target = &c.list[c.sel]
 	}
+	query := c.query
 	c.end()
 	if target == nil {
 		return
+	}
+	// A quick jump code says which window already: nothing to learn.
+	if c.st.RememberSearches && query != "" && !isCodePrefix(query, c.keys) {
+		c.searches.remember(query, *target)
 	}
 	windows.Focus(*target)
 	c.mru.Touch(target.ID)

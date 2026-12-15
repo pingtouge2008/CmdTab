@@ -99,15 +99,15 @@ func (o *Overlay) Hide() {
 	})
 }
 
-// CaptureWindowImage takes a picture of window id at its nominal
-// resolution, a CGImage to release, or 0.
+// CaptureWindowImage takes a picture of window id at the resolution of its
+// display, a CGImage to release, or 0.
 func CaptureWindowImage(id uint32) CFRef {
 	if cgWindowListCreateImage == nil {
 		return 0
 	}
 	null := CGRect{X: inf, Y: inf}
 	img := cgWindowListCreateImage(null, WindowListOptionIncludingWindow, id,
-		windowImageBoundsIgnoreFraming|windowImageNominalResolution)
+		windowImageBoundsIgnoreFraming|windowImageBestResolution)
 	if img != 0 && (cgImageGetWidth(img) <= 1 || cgImageGetHeight(img) <= 1) {
 		CGImageRelease(img)
 		return 0

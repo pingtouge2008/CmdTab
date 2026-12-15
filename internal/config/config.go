@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"unicode"
@@ -148,6 +149,15 @@ const (
 	CursorOtherScreen CursorFollow = "other-screen" // only when it is on another display
 )
 
+// Theme is the appearance of the panel and the settings.
+type Theme string
+
+const (
+	ThemeSystem Theme = "system" // follow the system
+	ThemeLight  Theme = "light"
+	ThemeDark   Theme = "dark"
+)
+
 // Settings are the user's choices.
 type Settings struct {
 	// Shortcuts holds the shortcuts: by default ⌘Tab for every window and
@@ -163,6 +173,7 @@ type Settings struct {
 	ActiveDisplayOnly bool  `json:"activeDisplayOnly"`
 	Order             Order `json:"order"`
 
+	Theme Theme `json:"theme"`
 	Style Style `json:"style"`
 	// ListColumns is the number of columns of the titles style, 1 to 4,
 	// or 0 for as many as fit.
@@ -190,7 +201,16 @@ type Settings struct {
 	QuickKeys       string `json:"quickKeys"`
 	QuickJumpSwitch bool   `json:"quickJumpSwitch"`
 
-	MouseHover      bool         `json:"mouseHover"`
+	MouseHover bool `json:"mouseHover"`
+	// MouseScroll has scrolling (a mouse wheel, two fingers on a
+	// trackpad) move the selection while the panel shows.
+	MouseScroll bool `json:"mouseScroll"`
+	// RememberSearches puts first the window the user switched to after
+	// typing the same query before.
+	RememberSearches bool `json:"rememberSearches"`
+	// MinimizedLast lists minimized windows and those of hidden apps after
+	// the others.
+	MinimizedLast   bool         `json:"minimizedLast"`
 	CursorFollow    CursorFollow `json:"cursorFollow"`
 	PreviewSelected bool         `json:"previewSelected"`
 
@@ -210,8 +230,14 @@ type Settings struct {
 }
 
 // DefaultShortcuts returns ⌘Tab for every window and ⌥Tab for the active
-// app's windows.
+// app's windows; on Windows Alt+Tab and Ctrl+Alt+Tab, Alt being ⌥.
 func DefaultShortcuts() []Shortcut {
+	if runtime.GOOS == "windows" {
+		return []Shortcut{
+			{Enabled: true, Mods: []Mod{ModOption}, Key: KeyCodeTab, KeyName: "Tab", Apps: AppsAll, AllSpaces: true, OnRelease: ReleaseFocus},
+			{Enabled: true, Mods: []Mod{ModControl, ModOption}, Key: KeyCodeTab, KeyName: "Tab", Apps: AppsActive, AllSpaces: true, OnRelease: ReleaseFocus},
+		}
+	}
 	return []Shortcut{
 		{Enabled: true, Mods: []Mod{ModCommand}, Key: KeyCodeTab, KeyName: "Tab", Apps: AppsAll, AllSpaces: true, OnRelease: ReleaseFocus},
 		{Enabled: true, Mods: []Mod{ModOption}, Key: KeyCodeTab, KeyName: "Tab", Apps: AppsActive, AllSpaces: true, OnRelease: ReleaseFocus},
@@ -242,10 +268,13 @@ func Defaults() Settings {
 		IncludeFullscreen: true,
 		WindowlessApps:    false,
 		Order:             OrderRecentlyUsed,
+		Theme:             ThemeSystem,
 		Style:             StyleThumbnails,
 		ListColumns:       1,
 		QuickJump:         true,
 		PinyinSearch:      true,
+		MouseScroll:       true,
+		RememberSearches:  true,
 		QuickKeys:         DefaultQuickKeys,
 		Titles:            TitlesWindow,
 		Truncation:        TruncateEnd,
@@ -327,6 +356,7 @@ func (s *Settings) Normalize() {
 		sc.OnRelease = oneOf(sc.OnRelease, ReleaseFocus, ReleaseFocus, ReleaseKeepOpen)
 	}
 	s.Order = oneOf(s.Order, d.Order, OrderRecentlyUsed, OrderRecentlyCreated, OrderAlphabetical)
+	s.Theme = oneOf(s.Theme, d.Theme, ThemeSystem, ThemeLight, ThemeDark)
 	s.Style = oneOf(s.Style, d.Style, StyleThumbnails, StyleAppIcons, StyleTitles, StyleTitlesPreview)
 	s.Titles = oneOf(s.Titles, d.Titles, TitlesWindow, TitlesApp, TitlesAppAndWindow)
 	s.Truncation = oneOf(s.Truncation, d.Truncation, TruncateEnd, TruncateMiddle, TruncateStart)

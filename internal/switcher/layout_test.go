@@ -122,6 +122,14 @@ func TestPreviewLayout(t *testing.T) {
 	if !l.Scroll || l.H != 850 {
 		t.Errorf("60 rows = %+v", l)
 	}
+	// Beside a long list the preview grows as tall: no empty space under it.
+	top := float32(footerH + headerH)
+	if got, want := l.PreviewH+previewCaption, float32(850)-top-2*outerPad; got < want-1 {
+		t.Errorf("60 rows: preview and caption %v tall, beside %v of list", got, want)
+	}
+	if l.W > int(area.W) {
+		t.Errorf("60 rows: too wide, %d", l.W)
+	}
 	small := computePreviewLayout(5, windows.Rect{W: 1280, H: 700}, false)
 	if small.PreviewH > 700*0.85 || small.W > 1280 {
 		t.Errorf("small screen = %+v", small)

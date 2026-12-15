@@ -1,6 +1,7 @@
 package switcher
 
 import (
+	"fmt"
 	"image"
 	"image/png"
 	"os"
@@ -208,5 +209,30 @@ func TestPanelListAndPreview(t *testing.T) {
 	}
 	if os.Getenv("CMDTAB_SHOT") != "" {
 		savePNG(t, "/tmp/cmdtab-panel-preview.png", tt.Image())
+	}
+}
+
+// A long list: the preview stands as tall as it, no empty space under it.
+func TestPanelListAndPreviewTall(t *testing.T) {
+	var l panelLog
+	p := testPanel(&l)
+	var ws []windows.Window
+	for i := range 30 {
+		ws = append(ws, windows.Window{ID: uint32(i + 1), PID: 10, AppName: "终端", Title: fmt.Sprintf("窗口 %d", i+1), OnCurrentSpace: true})
+	}
+	lay := computePreviewLayout(len(ws), windows.Rect{W: 1728, H: 1080}, false)
+	tt := ui.NewTester(p.view, float32(lay.W), float32(lay.H))
+	shot := image.NewRGBA(image.Rect(0, 0, 1600, 1000))
+	for i := 0; i < len(shot.Pix); i += 4 {
+		shot.Pix[i], shot.Pix[i+1], shot.Pix[i+2], shot.Pix[i+3] = 0x30, 0x60, 0xa0, 0xff
+	}
+	lk := look{Style: config.StyleTitlesPreview, Titles: config.TitlesWindow, Truncation: config.TruncateEnd, Hints: actionHints()}
+	p.fill(ws, ws[1].Key(), lay, lk, nil, map[uint32]*image.RGBA{2: shot}, nil, "")
+	tt.Advance(1)
+	if !tt.HasText("终端 — 窗口 2") {
+		t.Errorf("caption missing: %q", tt.Texts())
+	}
+	if os.Getenv("CMDTAB_SHOT") != "" {
+		savePNG(t, "/tmp/cmdtab-panel-preview-tall.png", tt.Image())
 	}
 }

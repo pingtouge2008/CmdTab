@@ -55,22 +55,27 @@ func computePreviewLayout(n int, area windows.Rect, header bool) layout {
 	}
 	l := layout{Header: header, ThumbW: previewListW, Cols: 1, Rows: max(n, 1)}
 	listW := cardW(previewListW)
-	l.PreviewW = min(max(maxW-listW-previewGap-2*outerPad, minPreviewW), maxPreviewW)
-	l.PreviewH = float32(math.Round(float64(l.PreviewW * thumbAR)))
-	room := maxH - top - 2*outerPad - previewCaption
-	if l.PreviewH > room {
-		l.PreviewH = max(room, 120)
-		l.PreviewW = float32(math.Round(float64(l.PreviewH / thumbAR)))
-	}
+	room := maxH - top - 2*outerPad // for the list, or the preview and its caption
+	wide := max(maxW-listW-previewGap-2*outerPad, minPreviewW)
 	listH := float32(max(n, 1))*cardH(0) + float32(max(n, 1)-1)*cardGap
-	content := max(listH, l.PreviewH+previewCaption)
-	h := top + content + 2*outerPad
-	if h > maxH {
-		h = maxH
+	// The preview at 16:10, maxPreviewW wide, or larger to stand as tall
+	// as a long list beside it, leaving no empty space under it.
+	l.PreviewW = min(wide, maxPreviewW)
+	l.PreviewH = l.PreviewW * thumbAR
+	if tall := min(listH, room) - previewCaption; tall > l.PreviewH {
+		l.PreviewH = tall
+		l.PreviewW = min(wide, tall/thumbAR)
 	}
-	l.Scroll = listH > h-top-2*outerPad
+	if l.PreviewH > room-previewCaption {
+		l.PreviewH = max(room-previewCaption, 120)
+		l.PreviewW = min(l.PreviewW, l.PreviewH/thumbAR)
+	}
+	l.PreviewW = float32(math.Round(float64(l.PreviewW)))
+	l.PreviewH = float32(math.Round(float64(l.PreviewH)))
+	content := max(min(listH, room), l.PreviewH+previewCaption)
+	l.Scroll = listH > content
 	l.W = int(math.Ceil(float64(2*outerPad + listW + previewGap + l.PreviewW)))
-	l.H = int(math.Ceil(float64(h)))
+	l.H = int(math.Ceil(float64(top + content + 2*outerPad)))
 	return l
 }
 

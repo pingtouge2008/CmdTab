@@ -12,7 +12,6 @@ import (
 	"github.com/egoist/mygo/plugins/permissionflow"
 
 	"cmdtab/internal/config"
-	"cmdtab/internal/darwin"
 	"cmdtab/internal/hotkey"
 	"cmdtab/internal/switcher"
 )
@@ -45,9 +44,11 @@ func Start() *App {
 	if err != nil {
 		log.Print("settings: ", err)
 	}
+	mygo.Theme.SetSource(mygo.ThemeSource(a.settings.Theme))
 	hotkey.RefreshKeymap() // on the main thread, as WhenReady runs
 	a.machine = hotkey.NewMachine(switcher.Bindings(a.settings), hotkey.Translate)
 	a.ctrl = switcher.New(a.machine, a.settings)
+	a.ctrl.SetSearchMemory(filepath.Join(dir, "searches.json"))
 	a.setUpTray()
 	go a.startTap()
 	return a
@@ -56,7 +57,7 @@ func Start() *App {
 // startTap waits for the Accessibility permission, guiding the user to it,
 // then starts listening to the keyboard.
 func (a *App) startTap() {
-	if !darwin.AccessibilityTrusted() {
+	if !accessibilityTrusted() {
 		if _, err := permissionflow.Guide(context.Background(), permissionflow.Accessibility, permissionflow.GuideOptions{Name: "CmdTab"}); err != nil {
 			log.Print("accessibility guide: ", err)
 		}
@@ -65,7 +66,7 @@ func (a *App) startTap() {
 		tap, err := hotkey.Start(a.machine)
 		if err == nil {
 			a.tapStarted = true
-			log.Print("cmdtab: listening for ⌘Tab and ⌥Tab")
+			log.Print("cmdtab: listening for the shortcuts")
 			go a.askScreenRecording()
 			go a.memTest()
 			a.ctrl.Run(tap.Events)
@@ -79,15 +80,18 @@ func (a *App) startTap() {
 // askScreenRecording asks once for the permission thumbnails need; without
 // it the panel shows app icons.
 func (a *App) askScreenRecording() {
-	if darwin.ScreenCaptureAllowed() {
+	if screenCaptureAllowed() {
 		return
 	}
-	darwin.RequestScreenCapture()
+	requestScreenCapture()
 }
 
 // apply saves and applies new settings.
 func (a *App) apply(s config.Settings) {
 	s.Normalize()
+	if s.Theme != a.settings.Theme {
+		mygo.Theme.SetSource(mygo.ThemeSource(s.Theme))
+	}
 	a.settings = s
 	a.ctrl.SetSettings(s)
 	if err := config.Save(a.settingsPath, s); err != nil {

@@ -1,5 +1,6 @@
-// Command cmdtab is a window switcher for macOS: ⌘Tab previews and switches
-// between all windows, ⌥Tab between the windows of the active app.
+// Command cmdtab is a window switcher for macOS and Windows: ⌘Tab (Alt+Tab)
+// previews and switches between all windows, ⌥Tab (Ctrl+Alt+Tab) between
+// the windows of the active app.
 package main
 
 import (

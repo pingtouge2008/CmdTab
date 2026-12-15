@@ -12,7 +12,6 @@ import (
 	"github.com/egoist/mygo/plugins/permissionflow"
 
 	"cmdtab/internal/config"
-	"cmdtab/internal/darwin"
 	"cmdtab/internal/hotkey"
 	"cmdtab/internal/switcher"
 )
@@ -60,7 +59,8 @@ type settingsModel struct {
 	minimized, hidden, fullscreen, windowless, activeDisplay *ui.Signal[bool]
 	preview, mouseHover, login, quickJump, quickJumpSwitch   *ui.Signal[bool]
 	pinyin, pinyinFuzzy                                      *ui.Signal[bool]
-	order, style, titles, truncation, screen, cursor         *ui.Signal[string]
+	mouseScroll, rememberSearches, minimizedLast             *ui.Signal[bool]
+	order, theme, style, titles, truncation, screen, cursor  *ui.Signal[string]
 	listColumns, quickKeys                                   *ui.Signal[string]
 	delay, thumbW                                            *ui.Signal[float64]
 	excluded, ignore, ignoreFullscreen                       *ui.Signal[string]
@@ -157,6 +157,9 @@ func newSettingsModel(st config.Settings, login bool, onChange func(config.Setti
 		activeDisplay:    ui.NewSignal(st.ActiveDisplayOnly),
 		preview:          ui.NewSignal(st.PreviewSelected),
 		mouseHover:       ui.NewSignal(st.MouseHover),
+		mouseScroll:      ui.NewSignal(st.MouseScroll),
+		rememberSearches: ui.NewSignal(st.RememberSearches),
+		minimizedLast:    ui.NewSignal(st.MinimizedLast),
 		login:            ui.NewSignal(login),
 		quickJump:        ui.NewSignal(st.QuickJump),
 		pinyin:           ui.NewSignal(st.PinyinSearch),
@@ -166,6 +169,7 @@ func newSettingsModel(st config.Settings, login bool, onChange func(config.Setti
 		listColumns:      ui.NewSignal(strconv.Itoa(st.ListColumns)),
 		order:            ui.NewSignal(string(st.Order)),
 		style:            ui.NewSignal(string(st.Style)),
+		theme:            ui.NewSignal(string(st.Theme)),
 		titles:           ui.NewSignal(string(st.Titles)),
 		truncation:       ui.NewSignal(string(st.Truncation)),
 		screen:           ui.NewSignal(string(st.Screen)),
@@ -191,6 +195,7 @@ func (m *settingsModel) read() config.Settings {
 		WindowlessApps:       m.windowless.Get(),
 		ActiveDisplayOnly:    m.activeDisplay.Get(),
 		Order:                config.Order(m.order.Get()),
+		Theme:                config.Theme(m.theme.Get()),
 		Style:                config.Style(m.style.Get()),
 		ListColumns:          atoi(m.listColumns.Get()),
 		QuickJump:            m.quickJump.Get(),
@@ -204,6 +209,9 @@ func (m *settingsModel) read() config.Settings {
 		ShowDelayMs:          int(m.delay.Get()),
 		ThumbnailWidth:       int(m.thumbW.Get()),
 		MouseHover:           m.mouseHover.Get(),
+		MouseScroll:          m.mouseScroll.Get(),
+		RememberSearches:     m.rememberSearches.Get(),
+		MinimizedLast:        m.minimizedLast.Get(),
 		CursorFollow:         config.CursorFollow(m.cursor.Get()),
 		PreviewSelected:      m.preview.Get(),
 		ExcludedApps:         splitList(m.excluded.Get()),
@@ -227,7 +235,7 @@ func (a *App) showSettings() {
 		}
 	})
 	m.env = settingsEnv{
-		permissions: func() (bool, bool) { return darwin.AccessibilityTrusted(), darwin.ScreenCaptureAllowed() },
+		permissions: func() (bool, bool) { return accessibilityTrusted(), screenCaptureAllowed() },
 		openPermission: func(screen bool) {
 			p := permissionflow.Accessibility
 			if screen {

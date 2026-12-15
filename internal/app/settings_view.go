@@ -8,6 +8,8 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"cmdtab/internal/config"
+	"cmdtab/internal/hotkey"
+	"cmdtab/internal/switcher"
 )
 
 // The settings window: a sidebar of pages, each a column of grouped rows
@@ -29,7 +31,7 @@ var (
 		s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Background(s.Palette.Background), s.FontSize(12), s.FontWeight(s.Medium))
 	controlW  = s.Width(210)
 	statusDot = s.Of(s.Width(8), s.Height(8), s.Radius(4))
-	styleTile = s.Of(s.Width(118), s.Padding(8), s.Gap(8), s.Radius(10), s.Align(s.Center), s.BorderWidth(2),
+	styleTile = s.Of(s.Grow(1), s.Basis(0), s.MinWidth(0), s.Padding(6), s.Gap(8), s.Radius(10), s.Align(s.Center), s.BorderWidth(2),
 		s.BorderColor(s.Transparent), s.Hover(s.Background(s.Palette.SurfaceHover)))
 	styleTileOn = s.Of(s.BorderColor(s.Palette.Accent), s.Background(s.Palette.Accent.Alpha(0.08)))
 	sketchBox   = s.Of(s.Background(s.Palette.TextMuted.Alpha(0.35)), s.Radius(3))
@@ -244,14 +246,11 @@ func (m *settingsModel) shortcutHeader(i int, sm *shortcutModel, deletable bool)
 			ui.Dynamic(func() {
 				switch {
 				case sm.recording.Get():
-					ui.Text("请按下组合键…（至少含 ⌘ ⌥ ⌃ 之一，Esc 取消）").Style(rowTitle, s.TextColor(s.Palette.Accent))
+					ui.Text(recordPrompt).Style(rowTitle, s.TextColor(s.Palette.Accent))
 				case sm.key.Get() < 0:
 					ui.Text("未设置").Style(rowTitle, s.TextColor(s.Palette.TextMuted))
 				default:
-					var caps []string
-					for _, r := range hotkeySymbols(sm.mods.Get()) {
-						caps = append(caps, string(r))
-					}
+					caps := hotkey.ModNames(switcher.ModFlags(sm.mods.Get()))
 					keys(append(append(caps, "+"), sm.keyName.Get())...)
 				}
 			})
@@ -273,17 +272,13 @@ func (m *settingsModel) shortcutHeader(i int, sm *shortcutModel, deletable bool)
 	})
 }
 
-// hotkeySymbols writes modifiers as ⌃⌥⇧⌘.
-func hotkeySymbols(mods []config.Mod) string {
-	sym := map[config.Mod]string{config.ModControl: "⌃", config.ModOption: "⌥", config.ModShift: "⇧", config.ModCommand: "⌘"}
-	out := ""
-	for _, m := range config.ModOrder {
-		if slices.Contains(mods, m) {
-			out += sym[m]
-		}
+// recordPrompt asks for a shortcut to record.
+var recordPrompt = func() string {
+	if onMac {
+		return "请按下组合键…（至少含 ⌘ ⌥ ⌃ 之一，Esc 取消）"
 	}
-	return out
-}
+	return "请按下组合键…（至少含 Ctrl、Alt、Win 之一，Esc 取消）"
+}()
 
 func (m *settingsModel) windowsPage() {
 	page("窗口", "面板里列出哪些窗口，以及它们的顺序。", func() {
@@ -301,11 +296,13 @@ func (m *settingsModel) windowsPage() {
 				g.rows = 1
 				g.toggle("模糊音", "z/zh、c/ch、s/sh、n/l、an/ang、en/eng、in/ing 视为相同", m.pinyinFuzzy)
 			})
+			g.toggle("记住搜索选择", "输入同样的内容时，把上次切换到的窗口排在最前", m.rememberSearches)
 		})
 		section("排序", func(g *group) {
 			g.row("顺序", "", func() {
 				choice(m.order, opt(config.OrderRecentlyUsed, "最近使用"), opt(config.OrderRecentlyCreated, "最近创建"), opt(config.OrderAlphabetical, "按应用名"))
 			})
+			g.toggle("最小化和隐藏的窗口排在最后", "", m.minimizedLast)
 		})
 		section("排除", func(g *group) {
 			g.row("排除的应用", "应用名或 Bundle ID，用逗号分隔；以点结尾表示前缀，如 com.parallels.", nil)
@@ -319,46 +316,46 @@ func (m *settingsModel) windowsPage() {
 // styleTiles picks the panel's style from sketches of it.
 func (m *settingsModel) styleTiles() {
 	sketch := func(st config.Style) {
-		ui.Box().Style(s.Width(100), s.Height(60), s.Radius(6), s.Background(s.Palette.Background),
-			s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Padding(8), s.Justify(s.Center)).Children(func() {
+		ui.Box().Style(s.Width(s.Fill), s.MaxWidth(100), s.Height(60), s.Radius(6), s.Background(s.Palette.Background),
+			s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Padding(6), s.Justify(s.Center), s.Align(s.Center)).Children(func() {
 			switch st {
 			case config.StyleThumbnails:
-				ui.Row().Style(s.Gap(5), s.Justify(s.Center)).Children(func() {
+				ui.Row().Style(s.Gap(4), s.Justify(s.Center)).Children(func() {
 					for range 3 {
 						ui.Column().Style(s.Gap(3)).Children(func() {
-							ui.Box().Style(sketchBox, s.Width(26), s.Height(20))
-							ui.Box().Style(sketchBox, s.Width(18), s.Height(3))
+							ui.Box().Style(sketchBox, s.Width(17), s.Height(14))
+							ui.Box().Style(sketchBox, s.Width(12), s.Height(3))
 						})
 					}
 				})
 			case config.StyleAppIcons:
-				ui.Row().Style(s.Gap(5), s.Justify(s.Center)).Children(func() {
+				ui.Row().Style(s.Gap(4), s.Justify(s.Center)).Children(func() {
 					for range 4 {
-						ui.Box().Style(sketchBox, s.Width(15), s.Height(15), s.Radius(4))
+						ui.Box().Style(sketchBox, s.Width(11), s.Height(11), s.Radius(3))
 					}
 				})
 			case config.StyleTitlesPreview:
 				ui.Row().Style(s.Gap(5), s.Align(s.Center)).Children(func() {
 					ui.Column().Style(s.Gap(4)).Children(func() {
 						for i := range 4 {
-							ui.Box().Style(sketchBox, s.Width(float32(28-i*4)), s.Height(4))
+							ui.Box().Style(sketchBox, s.Width(float32(20-i*3)), s.Height(4))
 						}
 					})
-					ui.Box().Style(sketchBox, s.Width(46), s.Height(34))
+					ui.Box().Style(sketchBox, s.Width(30), s.Height(24))
 				})
 			default:
 				ui.Column().Style(s.Gap(4)).Children(func() {
 					for i := range 4 {
 						ui.Row().Style(s.Gap(4), s.Align(s.Center)).Children(func() {
 							ui.Box().Style(sketchBox, s.Width(7), s.Height(7), s.Radius(2))
-							ui.Box().Style(sketchBox, s.Width(float32(62-i*10)), s.Height(4))
+							ui.Box().Style(sketchBox, s.Width(float32(44-i*7)), s.Height(4))
 						})
 					}
 				})
 			}
 		})
 	}
-	ui.Row().Style(s.Gap(8), s.Padding(12), s.Justify(s.Center), s.Width(s.Fill)).Children(func() {
+	ui.Row().Style(s.Gap(6), s.Padding(10), s.Width(s.Fill)).Children(func() {
 		for _, o := range [][2]string{
 			opt(config.StyleThumbnails, "窗口缩略图"), opt(config.StyleAppIcons, "应用图标"), opt(config.StyleTitles, "标题列表"),
 			opt(config.StyleTitlesPreview, "列表 + 预览"),
@@ -379,6 +376,11 @@ func (m *settingsModel) styleTiles() {
 
 func (m *settingsModel) appearancePage() {
 	page("外观", "面板的样式、标题和出现的位置。", func() {
+		section("主题", func(g *group) {
+			g.row("外观", "面板和设置窗口的颜色", func() {
+				choice(m.theme, opt(config.ThemeSystem, "跟随系统"), opt(config.ThemeLight, "浅色"), opt(config.ThemeDark, "深色"))
+			})
+		})
 		section("样式", func(g *group) {
 			m.styleTiles()
 			ui.Show(func() bool { return config.Style(m.style.Get()) == config.StyleTitles }, func() {
@@ -404,7 +406,9 @@ func (m *settingsModel) appearancePage() {
 			})
 			g.row("大小", "缩略图的宽度；图标和列表按比例缩放", func() { slider(m.thumbW, 120, 400, 10, "pt") })
 			g.row("出现延迟", "快速按下松开时直接切到上一个窗口，不弹出面板", func() { slider(m.delay, 0, 500, 10, "ms") })
-			g.toggle("预览选中的窗口", "在窗口原来的位置显示它的大图", m.preview)
+			if onMac { // Windows has no full-size preview
+				g.toggle("预览选中的窗口", "在窗口原来的位置显示它的大图", m.preview)
+			}
 		})
 	})
 }
@@ -452,6 +456,7 @@ func (m *settingsModel) mousePage() {
 	page("鼠标", "", func() {
 		section("", func(g *group) {
 			g.toggle("悬停时选中", "鼠标停在窗口上时选中它", m.mouseHover)
+			g.toggle("滚动切换选中", "面板显示时，滚动鼠标滚轮或在触控板上双指滑动来移动选中", m.mouseScroll)
 			g.row("切换后移动光标", "", func() {
 				choice(m.cursor, opt(config.CursorNever, "不移动"), opt(config.CursorOtherScreen, "窗口在其他显示器时"), opt(config.CursorAlways, "总是移到窗口中央"))
 			})
@@ -482,31 +487,11 @@ func (m *settingsModel) exceptionsPage() {
 func (m *settingsModel) generalPage() {
 	page("通用", "", func() {
 		section("", func(g *group) {
-			g.toggle("登录时启动", "登录 macOS 时自动打开 CmdTab", m.login)
+			g.toggle("登录时启动", "登录系统时自动打开 CmdTab", m.login)
 		})
-		section("权限", func(g *group) {
-			ax, screen := false, false
-			if m.env.permissions != nil {
-				ax, screen = m.env.permissions()
-			}
-			perm := func(title, desc string, granted, isScreen bool) {
-				g.row(title, desc, func() {
-					color, text := s.Palette.Danger, "未授权"
-					if granted {
-						color, text = s.Palette.Success, "已授权"
-					}
-					ui.Box().Style(statusDot, s.Background(color))
-					ui.Text(text).Style(hintText)
-					ui.Button("打开设置").OnClick(func() {
-						if m.env.openPermission != nil {
-							m.env.openPermission(isScreen)
-						}
-					})
-				})
-			}
-			perm("辅助功能", "拦截快捷键、聚焦窗口，必需", ax, false)
-			perm("屏幕录制", "生成窗口缩略图和预览", screen, true)
-		})
+		if onMac {
+			m.permissionsSection()
+		}
 		section("关于", func(g *group) {
 			g.row("CmdTab", "用纯 Go 和 MyGo 写成的窗口切换器", func() {
 				ui.Button("GitHub").OnClick(func() {
@@ -516,5 +501,32 @@ func (m *settingsModel) generalPage() {
 				})
 			})
 		})
+	})
+}
+
+// permissionsSection shows whether macOS granted the permissions.
+func (m *settingsModel) permissionsSection() {
+	section("权限", func(g *group) {
+		ax, screen := false, false
+		if m.env.permissions != nil {
+			ax, screen = m.env.permissions()
+		}
+		perm := func(title, desc string, granted, isScreen bool) {
+			g.row(title, desc, func() {
+				color, text := s.Palette.Danger, "未授权"
+				if granted {
+					color, text = s.Palette.Success, "已授权"
+				}
+				ui.Box().Style(statusDot, s.Background(color))
+				ui.Text(text).Style(hintText)
+				ui.Button("打开设置").OnClick(func() {
+					if m.env.openPermission != nil {
+						m.env.openPermission(isScreen)
+					}
+				})
+			})
+		}
+		perm("辅助功能", "拦截快捷键、聚焦窗口，必需", ax, false)
+		perm("屏幕录制", "生成窗口缩略图和预览", screen, true)
 	})
 }

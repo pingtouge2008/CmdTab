@@ -41,6 +41,7 @@ const (
 	WindowListOptionIncludingWindow         = 1 << 3
 	WindowListExcludeDesktopElements        = 1 << 4
 	windowImageBoundsIgnoreFraming          = 1 << 0
+	windowImageBestResolution               = 1 << 3
 	windowImageNominalResolution            = 1 << 4
 	kCGImageAlphaPremultipliedLast          = 1
 	kCGBitmapByteOrder32Big                 = 4 << 12
@@ -192,31 +193,48 @@ func WindowList(option uint32) []WindowInfo {
 func CanCaptureWindows() bool { return cgWindowListCreateImage != nil }
 
 // CaptureWindow grabs a window's picture, scaled to fit in maxW x maxH
-// pixels. It returns nil when the window can't be captured.
-func CaptureWindow(id uint32, maxW, maxH int) *image.RGBA {
+// pixels. It returns nil when the window can't be captured. The system
+// pictures it at its nominal (1x) resolution, enough for a thumbnail;
+// sharp, at the resolution of its display, for a large picture.
+func CaptureWindow(id uint32, maxW, maxH int, sharp bool) *image.RGBA {
 	if cgWindowListCreateImage == nil {
 		return nil
 	}
 	null := CGRect{X: inf, Y: inf}
+	res := uint32(windowImageNominalResolution)
+	if sharp {
+		res = windowImageBestResolution
+	}
 	img := cgWindowListCreateImage(null, WindowListOptionIncludingWindow, id,
-		windowImageBoundsIgnoreFraming|windowImageNominalResolution)
+		windowImageBoundsIgnoreFraming|res)
 	if img == 0 {
 		return nil
 	}
 	defer CGImageRelease(img)
+	if sharp {
+		// A window on a 1x display has only its 1x pixels: scale them up
+		// here, with Core Graphics' high-quality filter, rather than leave
+		// it to the GPU's bilinear one on a Retina panel.
+		return scaleToRGBA(img, maxW, maxH, 2)
+	}
 	return ImageToRGBA(img, maxW, maxH)
 }
 
 // ImageToRGBA draws a CGImage into a Go RGBA image (premultiplied, as Go's
 // is), scaled down to fit in maxW x maxH while keeping its aspect ratio.
 func ImageToRGBA(img CFRef, maxW, maxH int) *image.RGBA {
+	return scaleToRGBA(img, maxW, maxH, 1)
+}
+
+// scaleToRGBA is ImageToRGBA scaling up to maxUp times as well.
+func scaleToRGBA(img CFRef, maxW, maxH int, maxUp float64) *image.RGBA {
 	w, h := cgImageGetWidth(img), cgImageGetHeight(img)
 	if w <= 1 || h <= 1 {
 		return nil
 	}
 	scale := 1.0
 	if maxW > 0 && maxH > 0 {
-		scale = min(1, float64(maxW)/float64(w), float64(maxH)/float64(h))
+		scale = min(maxUp, float64(maxW)/float64(w), float64(maxH)/float64(h))
 	}
 	tw, th := max(1, int(float64(w)*scale)), max(1, int(float64(h)*scale))
 	// The context draws straight into the Go image: no buffer of its own

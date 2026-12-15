@@ -157,7 +157,10 @@ func List(o Options, order config.Order, windowless bool, mru *MRU) (selected, a
 }
 
 // FrontmostApp describes the active app.
-func FrontmostApp() darwin.AppInfo { return darwin.App(darwin.FrontmostPID()) }
+func FrontmostApp() App {
+	a := darwin.App(darwin.FrontmostPID())
+	return App{PID: a.PID, Name: a.Name, BundleID: a.BundleID, Hidden: a.Hidden}
+}
 
 // FrontmostFullScreen reports whether the active app's focused window is
 // full screen.

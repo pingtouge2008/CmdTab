@@ -43,7 +43,7 @@ func main() {
 		fmt.Printf("  AX front: %+v\n", w)
 	}
 	if first != 0 {
-		img := darwin.CaptureWindow(first, 400, 300)
+		img := darwin.CaptureWindow(first, 400, 300, false)
 		fmt.Println("capture", first, "nil:", img == nil, "blank:", darwin.IsBlank(img))
 		if img != nil {
 			f, _ := os.Create("/tmp/cmdtab-probe.png")

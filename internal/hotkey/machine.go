@@ -21,10 +21,11 @@ const (
 	ClearFilter             // empty the filter
 	Action                  // act on the selected window: Char is the action
 	MouseDown               // a mouse button went down at X, Y while switching
+	Scroll                  // the mouse or trackpad scrolled by Delta lines while switching
 )
 
 func (k Kind) String() string {
-	return [...]string{"Open", "Next", "Prev", "Up", "Down", "Commit", "Cancel", "Type", "Backspace", "ClearFilter", "Action", "MouseDown"}[k]
+	return [...]string{"Open", "Next", "Prev", "Up", "Down", "Commit", "Cancel", "Type", "Backspace", "ClearFilter", "Action", "MouseDown", "Scroll"}[k]
 }
 
 // Window actions: F1 to F5 while switching, or their letters with
@@ -61,12 +62,16 @@ type Event struct {
 	// X and Y are where the mouse went down, for MouseDown, in global
 	// screen points from the top left of the main display.
 	X, Y float64
+	// Delta is how far a Scroll went, in lines: positive up, negative
+	// down; fractions from a trackpad.
+	Delta float64
 }
 
 // Event types and modifier flags, as CoreGraphics numbers them.
 const (
 	LeftMouseDown  = 1
 	RightMouseDown = 3
+	ScrollWheel    = 22
 	KeyDown        = 10
 	KeyUp          = 11
 	FlagsChanged   = 12
@@ -157,6 +162,10 @@ type Machine struct {
 	ignore func() bool
 	// record, while set, takes the next key pressed with a modifier.
 	record func(flags uint64, key int)
+	// scroll is set when scrolling moves the selection.
+	scroll bool
+	// paused leaves every shortcut to the system and the apps.
+	paused bool
 }
 
 // NewMachine returns a machine with cfg; translate, which may be nil,
@@ -219,6 +228,40 @@ func (m *Machine) end() {
 	m.active, m.released, m.typed = false, false, 0
 }
 
+// SetPaused stops (true) or resumes taking the shortcuts; a switch under
+// way finishes.
+func (m *Machine) SetPaused(on bool) {
+	m.mu.Lock()
+	m.paused = on
+	m.mu.Unlock()
+}
+
+// Paused reports whether the shortcuts are left alone.
+func (m *Machine) Paused() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.paused
+}
+
+// SetScroll sets whether scrolling while switching moves the selection.
+func (m *Machine) SetScroll(on bool) {
+	m.mu.Lock()
+	m.scroll = on
+	m.mu.Unlock()
+}
+
+// HandleScroll takes a scroll by delta lines. While switching, with
+// scrolling on, it makes a Scroll and is swallowed, so that the window
+// under the mouse doesn't scroll too.
+func (m *Machine) HandleScroll(delta float64) (ev Event, swallow bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.active || !m.scroll {
+		return ev, false
+	}
+	return Event{Kind: Scroll, Shortcut: m.shortcut, Delta: delta}, true
+}
+
 // HandleMouse takes a mouse button press at x, y. It is never swallowed;
 // while switching it makes a MouseDown, as a click outside the panel ends
 // the switch.
@@ -263,7 +306,7 @@ func (m *Machine) Handle(typ int, key int, flags uint64) (swallow bool, ev Event
 	shift := flags&FlagShift != 0
 
 	if !m.active {
-		if typ != KeyDown {
+		if typ != KeyDown || m.paused {
 			return false, ev, false
 		}
 		for i, b := range m.cfg.Shortcuts {

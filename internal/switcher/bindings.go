@@ -39,7 +39,7 @@ func ShortcutText(sc config.Shortcut) string {
 	if !sc.Ready() {
 		return "未设置"
 	}
-	return hotkey.ModSymbols(ModFlags(sc.Mods)) + " " + sc.KeyName
+	return hotkey.ShortcutString(ModFlags(sc.Mods), sc.KeyName)
 }
 
 // Bindings turns the settings' shortcuts into the key machine's. One not

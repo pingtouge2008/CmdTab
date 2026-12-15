@@ -5,6 +5,7 @@ import (
 	"unicode"
 
 	"cmdtab/internal/config"
+	"cmdtab/internal/hotkey"
 )
 
 // look is how the panel shows the windows, from the settings.
@@ -43,6 +44,9 @@ func pictureSize(style config.Style, thumbW int) (w, ar float32) {
 
 // actionHints describes the keys of the window actions.
 func actionHints() string {
+	if hotkey.OnWindows {
+		return strings.Join([]string{"F1 关闭", "F2 最小化", "F3 最小化应用", "F4 最大化", "F5 退出应用", "Esc 取消"}, "   ")
+	}
 	return strings.Join([]string{"F1 关闭", "F2 最小化", "F3 隐藏", "F4 全屏", "F5 退出", "Esc 取消"}, "   ")
 }
 

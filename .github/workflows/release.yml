@@ -1,4 +1,5 @@
-# Builds CmdTab and publishes a GitHub release when a version tag is pushed:
+# Builds CmdTab for macOS and Windows and publishes a GitHub release when a
+# version tag is pushed:
 #   git tag v0.2.0 && git push origin v0.2.0
 name: Release
 
@@ -7,13 +8,14 @@ on:
     tags: ["v*"]
 
 permissions:
-  contents: write # create the release and upload the disk image
+  contents: write # create the release and upload the packages
+
+env:
+  CGO_ENABLED: "0"
 
 jobs:
-  release:
+  macos:
     runs-on: macos-latest
-    env:
-      CGO_ENABLED: "0"
     steps:
       - uses: actions/checkout@v4
 
@@ -21,9 +23,10 @@ jobs:
         with:
           go-version-file: go.mod # MyGo needs Go >= 1.27.3
 
-      - name: Vet and test the platform-free packages
+      - name: Vet and test
         run: |
           go vet ./...
+          GOOS=windows go vet ./...
           go test ./internal/config ./internal/hotkey ./internal/windows
 
       # One disk image for Apple silicon and Intel, versioned from the tag
@@ -32,14 +35,67 @@ jobs:
       - name: Build
         run: go tool mygo build -platform darwin/universal -version "${GITHUB_REF_NAME}" -sign -
 
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: build/darwin-universal/*.dmg
+
+  # Windows 10 and 11, x64 and Arm64: an installer to Program Files.
+  windows:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        arch: [amd64, arm64]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Install NSIS
+        run: sudo apt-get update && sudo apt-get install -y nsis
+
+      - name: Build
+        run: go tool mygo build -platform windows/${{ matrix.arch }} -version "${GITHUB_REF_NAME}" -skip-installer
+
+      # MyGo's own installer installs per user; this one installs to
+      # Program Files for every user.
+      - name: Installer
+        env:
+          LC_ALL: C.UTF-8 # makensis aborts in the C locale
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          go run ./packaging/windows/mkico resources/icon.png build/cmdtab.ico
+          makensis -V2 \
+            -DVERSION="$version" -DARCH=${{ matrix.arch }} \
+            -DSRCDIR="$PWD/build/windows-${{ matrix.arch }}" \
+            -DICON="$PWD/build/cmdtab.ico" \
+            -DOUTFILE="$PWD/build/CmdTab-$version-windows-${{ matrix.arch }}-setup.exe" \
+            packaging/windows/installer.nsi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-${{ matrix.arch }}
+          path: build/*-setup.exe
+
+  release:
+    needs: [macos, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
       - uses: softprops/action-gh-release@v2
         with:
-          files: build/darwin-universal/*.dmg
+          files: dist/*
           generate_release_notes: true
           body: |
-            ## 安装
+            ## macOS
 
-            1. 下载下面的 `.dmg`，打开后把 CmdTab 拖进"应用程序"。
+            1. 下载 `.dmg`，打开后把 CmdTab 拖进"应用程序"。
             2. 这个版本没有 Apple 开发者签名，第一次打开前在终端运行：
                ```
                xattr -cr /Applications/CmdTab.app
@@ -48,3 +104,10 @@ jobs:
             3. 按提示授予"辅助功能"（必需）和"屏幕录制"（窗口缩略图）权限。
 
             支持 macOS 13 及以上，Apple 芯片和 Intel 都可以用。
+
+            ## Windows
+
+            下载 `CmdTab-…-windows-amd64-setup.exe`（Arm 电脑选 `arm64`），运行后安装到 `C:\Program Files\CmdTab`。
+            默认 Alt+Tab 切换所有窗口，Ctrl+Alt+Tab 切换当前应用的窗口。安装包没有代码签名，SmartScreen 提示时点"更多信息 → 仍要运行"。
+
+            支持 Windows 10 和 11（64 位）。

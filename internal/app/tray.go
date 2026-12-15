@@ -18,27 +18,48 @@ func (a *App) setUpTray() {
 		log.Print("no tray icon: ", err)
 		return
 	}
-	a.tray.SetMenu(mygo.NewMenu([]*mygo.MenuItem{
-		{Label: "设置…", Accelerator: "Cmd+,", Click: func(*mygo.MenuItem, *mygo.Window) { a.showSettings() }},
-		mygo.Separator(),
-		{Label: "辅助功能权限…", Click: func(*mygo.MenuItem, *mygo.Window) {
-			go permissionflow.OpenSettings(permissionflow.Accessibility)
-		}},
-		{Label: "屏幕录制权限…", Click: func(*mygo.MenuItem, *mygo.Window) {
-			go permissionflow.OpenSettings(permissionflow.ScreenRecording)
-		}},
-		mygo.Separator(),
-		{Label: "退出 CmdTab", Accelerator: "Cmd+Q", Click: func(*mygo.MenuItem, *mygo.Window) { mygo.App.Quit() }},
-	}))
+	items := []*mygo.MenuItem{
+		{Label: "设置…", Accelerator: "CmdOrCtrl+,", Click: func(*mygo.MenuItem, *mygo.Window) { a.showSettings() }},
+		{Label: "暂时停用", Type: mygo.MenuItemCheckbox, Click: func(it *mygo.MenuItem, _ *mygo.Window) { a.setPaused(it.Checked) }},
+	}
+	if onMac {
+		items = append(items, mygo.Separator(),
+			&mygo.MenuItem{Label: "辅助功能权限…", Click: func(*mygo.MenuItem, *mygo.Window) {
+				go permissionflow.OpenSettings(permissionflow.Accessibility)
+			}},
+			&mygo.MenuItem{Label: "屏幕录制权限…", Click: func(*mygo.MenuItem, *mygo.Window) {
+				go permissionflow.OpenSettings(permissionflow.ScreenRecording)
+			}})
+	}
+	items = append(items, mygo.Separator(),
+		&mygo.MenuItem{Label: "退出 CmdTab", Accelerator: "CmdOrCtrl+Q", Click: func(*mygo.MenuItem, *mygo.Window) { mygo.App.Quit() }})
+	a.tray.SetMenu(mygo.NewMenu(items))
 	mygo.App.OnWillQuit(func(*mygo.QuitEvent) { a.tray.Destroy() })
 }
 
-// trayIcon draws two overlapping window outlines, black on transparent, for
-// macOS to tint as a template image.
-func trayIcon() []byte {
+// setPaused stops or resumes taking the shortcuts, which then reach the
+// system's own switcher.
+func (a *App) setPaused(on bool) {
+	a.machine.SetPaused(on)
+	tip := "CmdTab"
+	if on {
+		tip = "CmdTab（已停用）"
+	}
+	a.tray.SetToolTip(tip)
+	a.tray.SetIcon(drawTrayIcon(on), true)
+}
+
+func trayIcon() []byte { return drawTrayIcon(false) }
+
+// drawTrayIcon draws two overlapping window outlines, black on transparent,
+// for macOS to tint as a template image; faint while paused.
+func drawTrayIcon(paused bool) []byte {
 	const n = 36
 	img := image.NewNRGBA(image.Rect(0, 0, n, n))
 	ink := color.NRGBA{A: 255}
+	if paused {
+		ink.A = 90
+	}
 	frame := func(x0, y0, x1, y1, t int, fill bool) {
 		for y := y0; y < y1; y++ {
 			for x := x0; x < x1; x++ {

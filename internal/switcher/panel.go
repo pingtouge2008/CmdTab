@@ -125,7 +125,7 @@ func (p *Panel) newWindow(x, y, w, h int) *mygo.Window {
 		Hidden:        true,
 		Frameless:     true,
 		Transparent:   true,
-		Vibrancy:      mygo.VibrancyHUD,
+		Vibrancy:      panelMaterial(),
 		CornerRadius:  18,
 		Position:      &mygo.Point{X: x, Y: y},
 		Width:         w,
@@ -135,6 +135,23 @@ func (p *Panel) newWindow(x, y, w, h int) *mygo.Window {
 		AlwaysOnTop:   true,
 		Content:       ui.View(p.view),
 	})
+}
+
+// filterHintText names the keys that edit the filter.
+var filterHintText = func() string {
+	if hotkey.OnWindows {
+		return "Backspace 删除  Esc 清除"
+	}
+	return "⌫ 删除  Esc 清除"
+}()
+
+// panelMaterial is the dark HUD material in a dark appearance and the
+// light popover one otherwise: the HUD stays dark in a light appearance.
+func panelMaterial() mygo.Vibrancy {
+	if mygo.Theme.IsDark() {
+		return mygo.VibrancyHUD
+	}
+	return mygo.VibrancyPopover
 }
 
 func (p *Panel) view() {
@@ -151,7 +168,7 @@ func (p *Panel) view() {
 			ui.Row().Style(filterBar).Children(func() {
 				ui.Icon(searchIcon).Style(s.Width(16), s.Height(16), s.TextColor(s.Palette.Text), s.Opacity(0.8))
 				ui.Text(p.query).Style(filterText)
-				ui.Text("⌫ 删除  Esc 清除").Style(filterHint)
+				ui.Text(filterHintText).Style(filterHint)
 			})
 		})
 		ui.Dynamic(func() {

@@ -258,3 +258,33 @@ func TestKeyNames(t *testing.T) {
 		t.Errorf("symbols = %q", s)
 	}
 }
+
+func TestScroll(t *testing.T) {
+	m := NewMachine(Config{Shortcuts: []Binding{{Enabled: true, Hold: FlagCommand, Next: 48}}}, nil)
+	if _, swallow := m.HandleScroll(-1); swallow {
+		t.Error("scrolling while not switching was swallowed")
+	}
+	m.SetScroll(true)
+	m.Handle(FlagsChanged, 0, FlagCommand)
+	m.Handle(KeyDown, 48, FlagCommand)
+	ev, swallow := m.HandleScroll(-2.5)
+	if !swallow || ev.Kind != Scroll || ev.Delta != -2.5 {
+		t.Errorf("scroll while switching = %+v, %v", ev, swallow)
+	}
+	m.SetScroll(false)
+	if _, swallow := m.HandleScroll(1); swallow {
+		t.Error("scrolling, turned off, was swallowed")
+	}
+}
+
+func TestPaused(t *testing.T) {
+	m := NewMachine(Config{Shortcuts: []Binding{{Enabled: true, Hold: FlagCommand, Next: 48}}}, nil)
+	m.SetPaused(true)
+	if swallow, _, ok := m.Handle(KeyDown, 48, FlagCommand); swallow || ok {
+		t.Fatal("paused machine took the shortcut")
+	}
+	m.SetPaused(false)
+	if swallow, ev, ok := m.Handle(KeyDown, 48, FlagCommand); !swallow || !ok || ev.Kind != Open {
+		t.Fatal("resumed machine missed the shortcut")
+	}
+}
